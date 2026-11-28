@@ -268,6 +268,14 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // Archive.org en premier : le tracker sans cle doit se voir sans
+                        // devoir faire defiler la rangee.
+                        SourceChip(
+                            label = "Archive.org",
+                            selected = state.settings.archiveEnabled,
+                            configured = true,
+                            onClick = { vm.toggleArchive() },
+                        )
                         sources.forEach { source ->
                             val configured = source.isConfigured
                             val selected = source.id in state.settings.enabledTrackers
@@ -284,12 +292,6 @@ fun SearchScreen(
                                 },
                             )
                         }
-                        SourceChip(
-                            label = "Archive.org",
-                            selected = state.settings.archiveEnabled,
-                            configured = true,
-                            onClick = { vm.toggleArchive() },
-                        )
                         // Derniere puce : mene directement aux reglages des trackers.
                         Surface(
                             onClick = onOpenTrackerSettings,

@@ -298,12 +298,12 @@ fun SettingsScreen(
         }
 
         item {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(
                     "general" to "Général",
@@ -339,6 +339,51 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        // Acces direct aux trackers et aux sources de fiches, visible sur General sans
+        // devoir utiliser la recherche de reglages.
+        if (show("trackers sources archive metadonnees metadata api affiches resumes", "general")) {
+            item {
+                SectionCard(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    title = "Trackers et sources",
+                    subtitle = "Trackers interrogés et fiches affichées (affiches, résumés, notes).",
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { vm.toggleArchive() }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Archive.org", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Torrents publics, sans clé API",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.archiveEnabled,
+                            onCheckedChange = { vm.toggleArchive() },
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            page = "sources"
+                            settingsQuery = ""
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text("Gérer les trackers et les sources")
+                    }
                 }
             }
         }

@@ -34,57 +34,69 @@ class ArchiveClient {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val metadataCache = ConcurrentHashMap<String, ArchiveItem?>()
 
+    private data class ArchiveDoc(
+        val identifier: String,
+        val title: String,
+        val mediatype: String,
+        /** Taille annoncee par la recherche, plus fiable que la somme des fichiers. */
+        val sizeBytes: Long,
+    )
+
     private data class ArchiveItem(
         val torrentUrl: String,
         val magnet: String?,
-        val thumb: String?,
         val sizeBytes: Long,
     )
 
     suspend fun search(query: String, limit: Int = 20): List<TorrentResult> = withContext(Dispatchers.IO) {
-        val identifiers = runCatching { searchIdentifiers(query, limit) }.getOrElse { error ->
+        val docs = runCatching { searchIdentifiers(query, limit) }.getOrElse { error ->
             AppLog.warn("Archive.org", "Recherche impossible : ${error.message ?: error.javaClass.simpleName}")
             emptyList()
         }
-        if (identifiers.isEmpty()) return@withContext emptyList()
+        if (docs.isEmpty()) return@withContext emptyList()
 
+        // Chaque item demande un appel metadata : on limite la concurrence pour rester
+        // dans le fair use de l'API.
         val gate = Semaphore(6)
-        val items = coroutineScope {
-            identifiers.map { identifier ->
-                async {
-                    gate.withPermit { identifier to item(identifier) }
-                }
+        val found = coroutineScope {
+            docs.map { doc ->
+                async { doc to gate.withPermit { item(doc.identifier) } }
             }.awaitAll()
         }
 
-        items.mapNotNull { (identifier, found) ->
-            val media = found ?: return@mapNotNull null
+        val results = found.mapNotNull { (doc, media) ->
+            val item = media ?: return@mapNotNull null
             TorrentResult(
-                id = identifier,
-                title = docTitle[identifier] ?: identifier,
-                sizeBytes = media.sizeBytes,
+                id = doc.identifier,
+                title = doc.title,
+                sizeBytes = if (doc.sizeBytes > 0L) doc.sizeBytes else item.sizeBytes,
                 seeders = 0,
                 leechers = 0,
                 trackerId = ARCHIVE_ID,
                 trackerLabel = ARCHIVE_LABEL,
-                downloadUrl = media.torrentUrl,
-                magnet = media.magnet,
-                category = docType[identifier],
-                mediaType = mediaTypeOf(docType[identifier]),
+                downloadUrl = item.torrentUrl,
+                magnet = item.magnet,
+                category = doc.mediatype,
+                mediaType = mediaTypeOf(doc.mediatype),
             )
         }
+        AppLog.info("Archive.org", "${results.size} torrent(s) sur ${docs.size} item(s)")
+        results
     }
 
-    // Les documents sont relus apres la phase parallele : indexes par identifiant.
-    private val docTitle = ConcurrentHashMap<String, String>()
-    private val docType = ConcurrentHashMap<String, String>()
-
     /** Etape 1 : la liste des items qui possedent un torrent. */
-    private fun searchIdentifiers(query: String, limit: Int): List<String> {
-        docTitle.clear()
-        docType.clear()
+    private fun searchIdentifiers(query: String, limit: Int): List<ArchiveDoc> {
+        // La syntaxe Lucene casse sur les caracteres de structure : on les neutralise
+        // pour qu'une requete comme « Star Wars: A New Hope » ne renvoie pas d'erreur.
+        val clean = query
+            .replace(Regex("[\\\\:()\\[\\]{}\"~^/!+&|]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(100)
+        if (clean.isBlank()) return emptyList()
+
         val url = "https://archive.org/advancedsearch.php".toHttpUrlOrNull()?.newBuilder()
-            ?.addQueryParameter("q", "title:(${query.take(100)}) AND format:\"Archive BitTorrent\"")
+            ?.addQueryParameter("q", "title:($clean) AND format:\"Archive BitTorrent\"")
             ?.addQueryParameter("fl[]", "identifier")
             ?.addQueryParameter("fl[]", "title")
             ?.addQueryParameter("fl[]", "mediatype")
@@ -102,19 +114,21 @@ class ArchiveClient {
             val doc = element as? JsonObject ?: return@mapNotNull null
             val identifier = doc.string("identifier") ?: return@mapNotNull null
             val type = doc.string("mediatype").orEmpty()
-            // Les collections n'ont pas de fichier lisible : inutile d'insister.
+            // Une collection n'a pas de torrent exploitable : inutile d'insister.
             if (type == "collection") return@mapNotNull null
-            docTitle[identifier] = doc.string("title") ?: identifier
-            docType[identifier] = type
-            identifier
+            ArchiveDoc(
+                identifier = identifier,
+                title = doc.string("title") ?: identifier,
+                mediatype = type,
+                sizeBytes = (doc["item_size"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L,
+            )
         }
     }
 
-    /** Etape 2 : le fichier torrent exact et la vignette de l'item. */
+    /** Etape 2 : le fichier torrent exact de l'item. */
     private fun item(identifier: String): ArchiveItem? {
         metadataCache[identifier]?.let { return it }
-        val url = "https://archive.org/metadata/$identifier"
-        val body = runCatching { GET(url) }.getOrNull() ?: return null
+        val body = runCatching { GET("https://archive.org/metadata/$identifier") }.getOrNull() ?: return null
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         val files = root["files"] as? JsonArray ?: return null
         val objects = files.mapNotNull { it as? JsonObject }
@@ -122,16 +136,12 @@ class ArchiveClient {
         val torrent = objects.firstOrNull { it.string("format") == "Archive BitTorrent" }
             ?: return null
         val name = torrent.string("name") ?: return null
-        val btih = torrent.string("btih")
-        val thumb = objects.firstOrNull { it.string("name") == "__ia_thumb.jpg" }?.string("name")
-        val size = (root["item_size"] as? JsonPrimitive)?.content?.toLongOrNull()
-            ?: objects.sumOf { it.string("size")?.toLongOrNull() ?: 0L }
+        val btih = torrent.string("btih")?.takeIf { it.isNotBlank() }
+        val size = objects.sumOf { it.string("size")?.toLongOrNull() ?: 0L }
 
-        val base = "https://archive.org/download/$identifier"
         val item = ArchiveItem(
-            torrentUrl = "$base/$name",
-            magnet = btih?.takeIf { it.isNotBlank() }?.let { "magnet:?xt=urn:btih:$it" },
-            thumb = thumb?.let { "$base/$it" },
+            torrentUrl = "https://archive.org/download/$identifier/$name",
+            magnet = btih?.let { "magnet:?xt=urn:btih:$it" },
             sizeBytes = size,
         )
         metadataCache[identifier] = item
@@ -165,7 +175,6 @@ class ArchiveClient {
             "audio" -> MediaType.MUSIC
             "texts" -> MediaType.BOOK
             "software" -> MediaType.APP
-            "image" -> MediaType.MOVIE
             else -> MediaType.OTHER
         }
     }

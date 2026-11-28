@@ -167,7 +167,10 @@ private fun MainScaffold(
                             PillTab("Réglages", Icons.Rounded.Settings),
                         ),
                         selected = tab,
-                        onSelect = { tab = it },
+                        onSelect = {
+                            tab = it
+                            settingsPage = null
+                        },
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     )
                 } else {
@@ -178,7 +181,10 @@ private fun MainScaffold(
                 ) {
                 NavigationBarItem(
                     selected = tab == 0,
-                    onClick = { tab = 0 },
+                    onClick = {
+                        tab = 0
+                        settingsPage = null
+                    },
                     icon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     label = { Text("Recherche") },
                     colors = NavigationBarItemDefaults.colors(
@@ -189,7 +195,10 @@ private fun MainScaffold(
                 )
                 NavigationBarItem(
                     selected = tab == 1,
-                    onClick = { tab = 1 },
+                    onClick = {
+                        tab = 1
+                        settingsPage = null
+                    },
                     icon = { Icon(Icons.Rounded.VideoLibrary, contentDescription = null) },
                     label = { Text(libraryLabel) },
                     colors = NavigationBarItemDefaults.colors(
@@ -200,7 +209,10 @@ private fun MainScaffold(
                 )
                 NavigationBarItem(
                     selected = tab == 2,
-                    onClick = { tab = 2 },
+                    onClick = {
+                        tab = 2
+                        settingsPage = null
+                    },
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                     label = { Text("Réglages") },
                     colors = NavigationBarItemDefaults.colors(
