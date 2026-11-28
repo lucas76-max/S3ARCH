@@ -134,6 +134,8 @@ private fun MainScaffold(
     snackbarHostState: SnackbarHostState,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
+    // Page de reglages demandee depuis la recherche (« Ajouter plus de trackers »).
+    var settingsPage by rememberSaveable { mutableStateOf<String?>(null) }
     val activeDownloads = state.tasks.values.count { !it.isDone && !it.isError }
     val libraryLabel = if (activeDownloads > 0) "Bibliothèque ($activeDownloads)" else "Bibliothèque"
     val context = LocalContext.current
@@ -214,9 +216,16 @@ private fun MainScaffold(
     ) { padding ->
         Box(modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
             when (tab) {
-                0 -> SearchScreen(state, vm)
+                0 -> SearchScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenTrackerSettings = {
+                        settingsPage = "sources"
+                        tab = 2
+                    },
+                )
                 1 -> LibraryScreen(state, vm)
-                else -> SettingsScreen(state, vm)
+                else -> SettingsScreen(state, vm, requestedPage = settingsPage)
             }
         }
     }

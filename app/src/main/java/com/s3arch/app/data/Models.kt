@@ -356,6 +356,30 @@ enum class BottomBarStyle(val id: String, val label: String) {
     }
 }
 
+/** Source de metadonnees (affiche, resume, annee, note) interrogeable par titre. */
+enum class MetadataSource(
+    val id: String,
+    val label: String,
+    val requiresKey: Boolean,
+    val description: String,
+) {
+    TMDB("tmdb", "TMDB", true, "Films et séries : affiches, résumés, notes"),
+    TVMAZE("tvmaze", "TVMaze", false, "Émissions et séries TV, sans clé"),
+    ITUNES("itunes", "iTunes", false, "Films, musique, applications et podcasts, sans clé"),
+    RAWG("rawg", "RAWG.io", true, "Jeux vidéo : jaquettes, notes, dates");
+
+    companion object {
+        fun fromId(id: String?): MetadataSource? = entries.firstOrNull { it.id == id }
+
+        /**
+         * Sources actives par defaut : celles qui ne demandent aucune cle, plus TMDB
+         * (deja facultatif de par sa cle). RAWG reste desactive tant qu'aucune cle n'est
+         * enregistree.
+         */
+        val defaultEnabled: Set<String> = setOf(TMDB.id, TVMAZE.id, ITUNES.id)
+    }
+}
+
 /** Reglages persistants de l'application. */
 data class AppSettings(
     val c411Key: String = "",
@@ -414,6 +438,12 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** Barre du bas : pastille flottante ou barre classique. */
     val bottomBarStyle: BottomBarStyle = BottomBarStyle.PILL,
+    /** Cle rawg.io (jeux video), facultative. */
+    val rawgKey: String = "",
+    /** Sources de metadonnees activees (identifiants de [MetadataSource]). */
+    val enabledMetadata: Set<String> = MetadataSource.defaultEnabled,
+    /** Tracker Archive.org, sans cle API : actif par defaut. */
+    val archiveEnabled: Boolean = true,
 ) {
 
     val hasPhoneTarget: Boolean get() = TARGET_PHONE in downloadTargets

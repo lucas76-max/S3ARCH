@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.s3arch.app.BuildConfig
 import com.s3arch.app.data.ConfigExport
 import com.s3arch.app.data.BottomBarStyle
+import com.s3arch.app.data.MetadataSource
 import com.s3arch.app.data.ThemeMode
 import com.s3arch.app.data.MediaType
 import com.s3arch.app.data.Tracker
@@ -104,7 +105,12 @@ import androidx.compose.ui.platform.LocalContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(state: UiState, vm: S3archViewModel) {
+fun SettingsScreen(
+    state: UiState,
+    vm: S3archViewModel,
+    /** Page demandee depuis une autre page (recherche → « Ajouter plus de trackers »). */
+    requestedPage: String? = null,
+) {
     var c411Key by rememberSaveable { mutableStateOf(state.settings.c411Key) }
     var c411Url by rememberSaveable { mutableStateOf(state.settings.c411Url) }
     var tr4kerKey by rememberSaveable { mutableStateOf(state.settings.tr4kerKey) }
@@ -127,7 +133,15 @@ fun SettingsScreen(state: UiState, vm: S3archViewModel) {
     var page by rememberSaveable { mutableStateOf("general") }
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
     var tmdbKey by rememberSaveable { mutableStateOf(state.settings.tmdbKey) }
+    var rawgKey by rememberSaveable { mutableStateOf(state.settings.rawgKey) }
     val context = LocalContext.current
+
+    LaunchedEffect(requestedPage) {
+        if (requestedPage != null) {
+            page = requestedPage
+            settingsQuery = ""
+        }
+    }
 
     fun keyOf(tracker: Tracker): String = when (tracker) {
         Tracker.C411 -> c411Key
@@ -293,6 +307,7 @@ fun SettingsScreen(state: UiState, vm: S3archViewModel) {
             ) {
                 listOf(
                     "general" to "Général",
+                    "sources" to "Sources",
                     "theme" to "Thème",
                     "freebox" to "Freebox",
                     "phone" to "Téléphone",
@@ -318,6 +333,7 @@ fun SettingsScreen(state: UiState, vm: S3archViewModel) {
                             "freebox" -> "Freebox : autorisation, dossier, VPN"
                             "phone" -> "Téléphone : dossier, batterie, partage"
                             "theme" -> "Thème : barre, couleur d'accent et fond"
+                            "sources" -> "Sources : trackers et fiches (affiches, résumés)"
                             else -> "Clés API, filtres et configuration"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -769,6 +785,146 @@ fun SettingsScreen(state: UiState, vm: S3archViewModel) {
                 )
             }
         }
+        }
+
+        // Choix des trackers et des sources de metadonnees (affiches et resumes).
+        if (show(
+                "trackers sources données metadonnees metadata api archive tvmaze itunes rawg tmdb " +
+                    "affiches resumes cles ajouter",
+                "sources",
+            )
+        ) {
+            item {
+                SectionCard(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    title = "Trackers",
+                    subtitle = "Décochez un tracker pour le retirer de la recherche. Les clés se règlent dans Général.",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        state.settings.sources().forEach { source ->
+                            val usable = source.isConfigured
+                            val active = usable && source.id in state.settings.enabledTrackers
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable(enabled = usable) { vm.toggleTracker(source) }
+                                    .padding(vertical = 6.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(source.label, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        if (usable) {
+                                            "Clé enregistrée"
+                                        } else {
+                                            "Aucune clé : à ajouter dans Général"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = active,
+                                    onCheckedChange = { vm.toggleTracker(source) },
+                                    enabled = usable,
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { vm.toggleArchive() }
+                                .padding(vertical = 6.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Archive.org", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Torrents publics d'archive.org, sans clé API",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = state.settings.archiveEnabled,
+                                onCheckedChange = { vm.toggleArchive() },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                SectionCard(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    title = "Sources des données",
+                    subtitle = "Affiches, résumés et notes. 50 fiches demandées à la fois, la suite au défilement.",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MetadataSource.entries.forEach { source ->
+                            val keyReady = when (source) {
+                                MetadataSource.TMDB -> state.settings.tmdbKey.isNotBlank()
+                                MetadataSource.RAWG -> state.settings.rawgKey.isNotBlank()
+                                else -> true
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(source.label, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        if (!source.requiresKey || keyReady) {
+                                            source.description
+                                        } else {
+                                            "${source.description} — clé requise"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = source.id in state.settings.enabledMetadata && keyReady,
+                                    onCheckedChange = { vm.toggleMetadata(source) },
+                                    enabled = keyReady,
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = rawgKey,
+                            onValueChange = { rawgKey = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Clé API RAWG.io") },
+                            placeholder = { Text("Jeux vidéo : jaquettes et notes") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(20.dp),
+                        )
+                        Button(
+                            onClick = { vm.setRawgKey(rawgKey) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(50),
+                        ) { Text("Enregistrer la clé RAWG.io") }
+
+                        OutlinedTextField(
+                            value = tmdbKey,
+                            onValueChange = { tmdbKey = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Clé API TMDB") },
+                            placeholder = { Text("Films et séries : affiches et résumés") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(20.dp),
+                        )
+                        Button(
+                            onClick = { vm.setTmdbKey(tmdbKey) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(50),
+                        ) { Text("Enregistrer la clé TMDB") }
+                    }
+                }
+            }
         }
 
         if (show(

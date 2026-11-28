@@ -9,14 +9,18 @@ import com.s3arch.app.BuildConfig
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.s3arch.app.data.AppSettings
+import com.s3arch.app.data.ArchiveClient
 import com.s3arch.app.data.BottomBarStyle
 import com.s3arch.app.data.ConfigExport
 import com.s3arch.app.data.FreeboxApi
 import com.s3arch.app.data.FreeboxException
 import com.s3arch.app.data.KeyImport
 import com.s3arch.app.data.PlaybackKeepAlive
+import com.s3arch.app.data.RawgClient
 import com.s3arch.app.data.FreeboxTask
+import com.s3arch.app.data.ItunesClient
 import com.s3arch.app.data.MediaType
+import com.s3arch.app.data.MetadataSource
 import com.s3arch.app.data.MediaTitle
 import com.s3arch.app.data.SearchFilters
 import com.s3arch.app.data.SettingsRepository
@@ -24,6 +28,7 @@ import com.s3arch.app.data.SortMode
 import com.s3arch.app.data.ThemeMode
 import com.s3arch.app.data.TmdbClient
 import com.s3arch.app.data.TmdbInfo
+import com.s3arch.app.data.TvmazeClient
 import com.s3arch.app.data.TorrentResult
 import com.s3arch.app.data.TorznabClient
 import com.s3arch.app.data.Tracker
@@ -149,11 +154,14 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     private val updates = UpdateRepository(app)
     private val engine = PhoneEngine.get(app)
     private val tmdb = TmdbClient()
+    private val tvmaze = TvmazeClient()
+    private val itunes = ItunesClient()
+    private val rawg = RawgClient()
+    private val archive = ArchiveClient()
 
     /** Resultats deja interroges sur TMDB : evite les requetes en double. */
-    private val tmdbAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    /** Titres de la bibliotheque deja demandes a TMDB. */
-    private val libraryAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Fiches deja demandees, tous fournisseurs confondus (« tracker:id »). */
+    private val metadataAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Horodatage de la derniere sauvegarde des telechargements telephone. */
     private var lastPhoneSave = 0L
@@ -253,6 +261,28 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repo.setBottomBarStyle(style) }
     }
 
+    /** Cle rawg.io (jeux video). */
+    fun setRawgKey(value: String) {
+        viewModelScope.launch {
+            repo.setRawgKey(value)
+            message(if (value.isBlank()) "Clé RAWG.io retirée" else "Clé RAWG.io enregistrée")
+        }
+    }
+
+    /** Active ou coupe une source de metadonnees. */
+    fun toggleMetadata(source: MetadataSource) {
+        viewModelScope.launch { repo.toggleMetadata(source) }
+    }
+
+    /** Active ou coupe le tracker Archive.org (sans cle API). */
+    fun toggleArchive() {
+        val enabled = !_state.value.settings.archiveEnabled
+        viewModelScope.launch {
+            repo.setArchiveEnabled(enabled)
+            message(if (enabled) "Archive.org activé" else "Archive.org masqué")
+        }
+    }
+
     fun setEnabledTrackers(ids: Set<String>) {
         viewModelScope.launch { repo.setEnabledTrackers(ids) }
     }
@@ -321,59 +351,94 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     fun prettyTitle(raw: String): String = MediaTitle.normalize(raw)
 
     /**
+     * Choisit la source la mieux adaptee au type de contenu et aux sources actives :
+     * TMDB pour les films et series, TVMaze pour les emissions, RAWG pour les jeux,
+     * iTunes en couverture generale. Renvoie `null` si aucune source ne repond.
+     */
+    private suspend fun metadataFor(title: String, type: MediaType, year: Int?): TmdbInfo? {
+        val settings = _state.value.settings
+        val enabled = settings.enabledMetadata
+        val clean = MediaTitle.normalize(title).ifBlank { title.trim() }
+        if (clean.isBlank()) return null
+        val tmdbOn = MetadataSource.TMDB.id in enabled && settings.tmdbKey.isNotBlank()
+
+        if (tmdbOn && (type == MediaType.MOVIE || type == MediaType.SERIES)) {
+            tmdb.lookup(settings.tmdbKey, clean, year)?.let { return it.copy(provider = "TMDB") }
+        }
+        if (MetadataSource.TVMAZE.id in enabled && type == MediaType.SERIES) {
+            tvmaze.lookup(clean)?.let { return it }
+        }
+        if (MetadataSource.RAWG.id in enabled && settings.rawgKey.isNotBlank() && type == MediaType.GAME) {
+            rawg.lookup(settings.rawgKey, clean)?.let { return it }
+        }
+        // L'API iTunes ne reference plus les films et series : on ne l'interroge que
+        // pour ce qu'elle couvre encore (musique, applications, livres, podcasts).
+        if (MetadataSource.ITUNES.id in enabled &&
+            type != MediaType.MOVIE && type != MediaType.SERIES
+        ) {
+            itunes.lookup(clean, type)?.let { return it }
+        }
+        // Dernier recours : TMDB couvre aussi les fiches sans categorie claire.
+        if (tmdbOn && type != MediaType.GAME) {
+            tmdb.lookup(settings.tmdbKey, clean, year)?.let { return it.copy(provider = "TMDB") }
+        }
+        return null
+    }
+
+    /**
      * Affiches de la bibliotheque : les telechargements gardent le nom brut du torrent,
-     * on interroge donc TMDB par titre normalise, 20 au maximum par appel.
+     * on interroge donc les sources par titre normalise, 20 au maximum par appel.
      */
     fun requestLibraryTmdb(titles: List<String>) {
-        val apiKey = _state.value.settings.tmdbKey.trim()
-        if (apiKey.isBlank()) return
         val pending = titles
             .map { MediaTitle.normalize(it) }
-            .filter { it.isNotBlank() && it !in libraryAsked }
+            .filter { it.isNotBlank() && "lib:$it" !in metadataAsked }
             .distinct()
             .take(20)
         if (pending.isEmpty()) return
-        pending.forEach { libraryAsked += it }
+        pending.forEach { metadataAsked += "lib:$it" }
         viewModelScope.launch {
             pending.forEach { title ->
                 try {
-                    val info = tmdb.lookup(apiKey, title, MediaTitle.yearOf(title)) ?: return@forEach
-                    _state.update { it.copy(libraryTmdb = it.libraryTmdb + (title to info)) }
+                    val info = metadataFor(title, MediaType.MOVIE, MediaTitle.yearOf(title))
+                    if (info != null) {
+                        _state.update { it.copy(libraryTmdb = it.libraryTmdb + (title to info)) }
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    AppLog.warn("TMDB", "Affiche ignorée : ${e.message ?: e.javaClass.simpleName}")
+                    AppLog.warn("Métadonnées", "Affiche ignorée : ${e.message ?: e.javaClass.simpleName}")
                 }
             }
         }
     }
 
     /**
-     * Recupere les affiches et resumes manquants, **20 resultats au maximum par appel**.
-     * L'ecran rappelle cette methode au fur et a mesure du defilement.
+     * Fiches des resultats visibles : **50 au maximum par appel**, et seulement pour les
+     * types couverts par une source active. L'ecran elargit la fenetre de 50 resultats
+     * des que le defilement depasse les 40 premiers.
      */
-    fun requestTmdb(results: List<TorrentResult>) {
-        val apiKey = _state.value.settings.tmdbKey.trim()
-        if (apiKey.isBlank()) return
-        val pending = results.filter { tmdbKeyOf(it) !in tmdbAsked }.take(20)
+    fun requestMetadata(results: List<TorrentResult>) {
+        val pending = results.filter { tmdbKeyOf(it) !in metadataAsked }.take(50)
         if (pending.isEmpty()) return
-        pending.forEach { tmdbAsked += tmdbKeyOf(it) }
+        pending.forEach { metadataAsked += tmdbKeyOf(it) }
         viewModelScope.launch {
-            // Aucune erreur TMDB ne doit remonter : une affiche manquante n'est pas
-            // une raison d'interrompre la liste de resultats.
+            // Aucune erreur de fournisseur ne doit remonter : une affiche manquante
+            // n'est pas une raison d'interrompre la liste de resultats.
             pending.forEach { result ->
                 try {
-                    val title = MediaTitle.normalize(result.title)
-                    if (title.isNotBlank()) {
-                        val info = tmdb.lookup(apiKey, title, MediaTitle.yearOf(result.title))
-                        if (info != null) {
-                            _state.update { it.copy(tmdb = it.tmdb + (tmdbKeyOf(result) to info)) }
-                        }
+                    val info = metadataFor(
+                        result.title,
+                        result.mediaType,
+                        MediaTitle.yearOf(result.title),
+                    )
+                    if (info != null) {
+                        _state.update { it.copy(tmdb = it.tmdb + (tmdbKeyOf(result) to info)) }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    AppLog.warn("TMDB", "Fiche ignorée : ${e.message ?: e.javaClass.simpleName}")
+                    AppLog.warn("Métadonnées", "Fiche ignorée : ${e.message ?: e.javaClass.simpleName}")
                 }
             }
         }
@@ -387,21 +452,24 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         }
         val settings = _state.value.settings
         val sources = settings.enabledSources()
-        if (sources.isEmpty()) {
-            message("Ajoutez une clé API dans les réglages pour lancer une recherche")
+        // Archive.org ne demande aucune cle : il participe des qu'il est actif.
+        val useArchive = settings.archiveEnabled
+        if (sources.isEmpty() && !useArchive) {
+            message("Activez un tracker ou ajoutez une clé API dans les réglages")
             return
         }
+        val totalSources = sources.size + if (useArchive) 1 else 0
 
         viewModelScope.launch {
-            // Nouvelle recherche : les fiches TMDB precedentes ne correspondent plus.
-            tmdbAsked.clear()
+            // Nouvelle recherche : les fiches precedentes ne correspondent plus.
+            metadataAsked.clear()
             _state.update {
                 it.copy(
                     searching = true,
                     query = term,
                     trackerErrors = emptyMap(),
                     searchProgress = 0f,
-                    searchTotal = sources.size,
+                    searchTotal = totalSources,
                     tmdb = emptyMap(),
                 )
             }
@@ -409,14 +477,28 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             // aucun resultat : la progression reflete les flux réellement clotures.
             val finished = AtomicInteger(0)
             val outcomes = coroutineScope {
-                sources.map { source ->
+                val jobs = sources.map { source ->
                     async {
                         val outcome = runCatching { torznab.search(source, term) }
                         val done = finished.incrementAndGet()
-                        _state.update { it.copy(searchProgress = done.toFloat() / sources.size) }
+                        _state.update { it.copy(searchProgress = done.toFloat() / totalSources) }
                         source to outcome
                     }
-                }.awaitAll()
+                }.toMutableList()
+                if (useArchive) {
+                    jobs += async {
+                        val outcome = runCatching { archive.search(term, limit = 20) }
+                        val done = finished.incrementAndGet()
+                        _state.update { it.copy(searchProgress = done.toFloat() / totalSources) }
+                        TrackerSource(
+                            id = ArchiveClient.ARCHIVE_ID,
+                            label = ArchiveClient.ARCHIVE_LABEL,
+                            url = "https://archive.org",
+                            apiKey = "public",
+                        ) to outcome
+                    }
+                }
+                jobs.awaitAll()
             }
 
             val results = outcomes.flatMap { (_, result) -> result.getOrDefault(emptyList()) }

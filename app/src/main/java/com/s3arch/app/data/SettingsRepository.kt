@@ -73,7 +73,28 @@ class SettingsRepository(private val context: Context) {
             filters = SearchFilterCodec.decode(prefs[FILTERS]),
             themeMode = ThemeMode.fromId(prefs[THEME_MODE]),
             bottomBarStyle = BottomBarStyle.fromId(prefs[BOTTOM_BAR]),
+            rawgKey = prefs[RAWG_KEY] ?: "",
+            enabledMetadata = prefs[ENABLED_METADATA] ?: MetadataSource.defaultEnabled,
+            archiveEnabled = prefs[ARCHIVE_ENABLED] ?: true,
         )
+    }
+
+    /** Cle rawg.io (jeux video). */
+    suspend fun setRawgKey(value: String) {
+        context.dataStore.edit { it[RAWG_KEY] = value.trim() }
+    }
+
+    /** Active ou coupe une source de metadonnees. */
+    suspend fun toggleMetadata(source: MetadataSource) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[ENABLED_METADATA] ?: MetadataSource.defaultEnabled
+            prefs[ENABLED_METADATA] = if (source.id in current) current - source.id else current + source.id
+        }
+    }
+
+    /** Active ou coupe le tracker Archive.org (sans cle API). */
+    suspend fun setArchiveEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[ARCHIVE_ENABLED] = enabled }
     }
 
     /** Fond choisi dans la page Theme. */
@@ -124,6 +145,12 @@ class SettingsRepository(private val context: Context) {
             prefs[ACCENT_COLOR] = config.accentColor
             prefs[THEME_MODE] = ThemeMode.fromId(config.themeMode).id
             prefs[BOTTOM_BAR] = BottomBarStyle.fromId(config.bottomBarStyle).id
+            prefs[RAWG_KEY] = config.rawgKey.trim()
+            prefs[ENABLED_METADATA] = config.enabledMetadata
+                .filter { MetadataSource.fromId(it) != null }
+                .toSet()
+                .ifEmpty { MetadataSource.defaultEnabled }
+            prefs[ARCHIVE_ENABLED] = config.archiveEnabled
             val targets = config.downloadTargets
                 .filter { it == TARGET_PHONE || it == TARGET_FREEBOX }
                 .toSet()
@@ -375,5 +402,8 @@ class SettingsRepository(private val context: Context) {
         val FILTERS = stringPreferencesKey("search_filters")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val BOTTOM_BAR = stringPreferencesKey("bottom_bar_style")
+        val RAWG_KEY = stringPreferencesKey("rawg_key")
+        val ENABLED_METADATA = stringSetPreferencesKey("enabled_metadata")
+        val ARCHIVE_ENABLED = booleanPreferencesKey("archive_enabled")
     }
 }
