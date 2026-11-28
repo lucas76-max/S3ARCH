@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -134,6 +135,8 @@ fun SettingsScreen(
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
     var tmdbKey by rememberSaveable { mutableStateOf(state.settings.tmdbKey) }
     var rawgKey by rememberSaveable { mutableStateOf(state.settings.rawgKey) }
+    var openSubtitlesKey by rememberSaveable { mutableStateOf(state.settings.openSubtitlesKey) }
+    var subtitleLanguages by rememberSaveable { mutableStateOf(state.settings.subtitleLanguages) }
     val context = LocalContext.current
 
     LaunchedEffect(requestedPage) {
@@ -835,6 +838,7 @@ fun SettingsScreen(
         // Choix des trackers et des sources de metadonnees (affiches et resumes).
         if (show(
                 "trackers sources données metadonnees metadata api archive tvmaze itunes rawg tmdb " +
+                    "sous-titres sous titres opensubtitles subtitle langues " +
                     "affiches resumes cles ajouter",
                 "sources",
             )
@@ -967,6 +971,48 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(50),
                         ) { Text("Enregistrer la clé TMDB") }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        )
+                        Text(
+                            "Sous-titres",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            "Le lecteur propose déjà les sous-titres livrés avec le fichier et " +
+                                "ceux présents dans le dossier. Une clé OpenSubtitles ajoute la " +
+                                "recherche en ligne (gratuite sur opensubtitles.com).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = openSubtitlesKey,
+                            onValueChange = { openSubtitlesKey = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Clé API OpenSubtitles") },
+                            placeholder = { Text("Facultative : recherche de sous-titres") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(20.dp),
+                        )
+                        OutlinedTextField(
+                            value = subtitleLanguages,
+                            onValueChange = { subtitleLanguages = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Langues des sous-titres") },
+                            placeholder = { Text("fr,en") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(20.dp),
+                        )
+                        Button(
+                            onClick = {
+                                vm.setOpenSubtitlesKey(openSubtitlesKey)
+                                vm.setSubtitleLanguages(subtitleLanguages)
+                                vm.message("Paramètres de sous-titres enregistrés")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(50),
+                        ) { Text("Enregistrer les sous-titres") }
                     }
                 }
             }

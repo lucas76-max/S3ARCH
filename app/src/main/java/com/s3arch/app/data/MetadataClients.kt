@@ -6,6 +6,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
@@ -78,6 +81,67 @@ class TvmazeClient {
         cache[key] = info
         info
     }
+
+    /**
+     * Fiche d'un **episode** precis : TVMaze la renvoie par numero de saison/episode.
+     *
+     * L'affiche et le resume de l'episode valent mieux que ceux de la serie quand on
+     * vient de telecharger un seul episode.
+     */
+    suspend fun episode(showTitle: String, season: Int, number: Int): TmdbInfo? =
+        withContext(Dispatchers.IO) {
+            if (showTitle.isBlank() || number <= 0) return@withContext null
+            val key = "ep:${showTitle.lowercase()}|$season|$number"
+            if (cache.containsKey(key)) return@withContext cache[key]
+
+            val showUrl = "https://api.tvmaze.com/singlesearch/shows".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addQueryParameter("q", showTitle.take(120))
+                ?.build() ?: return@withContext null
+            val show = runCatching { fetch(showUrl) }.getOrNull()
+                ?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+                ?: return@withContext null
+            val showId = (show["id"] as? JsonPrimitive)?.content ?: return@withContext null
+
+            val episodeUrl = "https://api.tvmaze.com/shows/$showId/episodebynumber".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addQueryParameter("season", season.toString())
+                ?.addQueryParameter("number", number.toString())
+                ?.build() ?: return@withContext null
+            val body = runCatching { fetch(episodeUrl) }.getOrNull()
+            val info = body?.let { parseEpisode(it, show, season, number) }
+            cache[key] = info
+            info
+        }
+
+    private fun parseEpisode(body: String, show: JsonObject, season: Int, number: Int): TmdbInfo? =
+        runCatching {
+            val episode = json.parseToJsonElement(body).jsonObject
+            val showName = (show["name"] as? JsonPrimitive)?.content
+            val episodeName = (episode["name"] as? JsonPrimitive)?.content.orEmpty()
+            val summary = (episode["summary"] as? JsonPrimitive)?.content?.stripHtml().orEmpty()
+            val tag = "S%02dE%02d".format(season, number)
+            val overview = buildString {
+                append(tag)
+                if (episodeName.isNotBlank()) append(" · ").append(episodeName)
+                if (summary.isNotBlank()) append(" — ").append(summary)
+            }
+            TmdbInfo(
+                title = showName,
+                overview = overview,
+                firstAirDate = (episode["airdate"] as? JsonPrimitive)?.content,
+                poster = imageOf(episode["image"] as? JsonObject)
+                    ?: imageOf(show["image"] as? JsonObject),
+                provider = "TVMaze · $tag",
+            )
+        }.getOrElse { error ->
+            AppLog.warn("TVMaze", "Épisode illisible : ${error.javaClass.simpleName}")
+            null
+        }
+
+    private fun imageOf(image: JsonObject?): String? =
+        (image?.get("original") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            ?: (image?.get("medium") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
 
     internal fun parse(body: String): TmdbInfo? = runCatching {
         val hits = json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(TvmazeHit.serializer()), body)

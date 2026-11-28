@@ -12,6 +12,8 @@ import com.s3arch.app.data.AppSettings
 import com.s3arch.app.data.ArchiveClient
 import com.s3arch.app.data.BottomBarStyle
 import com.s3arch.app.data.ConfigExport
+import com.s3arch.app.data.Episode
+import com.s3arch.app.data.PositionStore
 import com.s3arch.app.data.FreeboxApi
 import com.s3arch.app.data.FreeboxException
 import com.s3arch.app.data.KeyImport
@@ -155,6 +157,8 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     private val engine = PhoneEngine.get(app)
     private val tmdb = TmdbClient()
     private val tvmaze = TvmazeClient()
+    /** Positions de lecture, pour reprendre un media la ou il a ete quitte. */
+    val positions by lazy { PositionStore(app) }
     private val itunes = ItunesClient()
     private val rawg = RawgClient()
     private val archive = ArchiveClient()
@@ -191,8 +195,16 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         // Le moteur telephone vit au niveau de l'application : il faut lui redonner
         // la liste sauvegardee et son dossier avant le premier affichage.
         viewModelScope.launch {
+            // Le dossier doit etre installe **avant** la reprise : sinon la verification
+            // des fichiers termines regarderait dans le dossier par defaut et les
+            // signalerait a tort comme introuvables.
+            val settings = repo.settings.first()
+            engine.updateStorage(settings.phoneTreeUri.takeIf { it.isNotBlank() })
             engine.restore(repo.phoneDownloads.first())
             refreshPhoneStorage()
+            // Une reprise en cours a besoin du service de premier plan, sinon Android
+            // gelee le processus des que l'ecran se verrouille.
+            if (engine.downloads.value.any { it.isActive }) PhoneDownloadsService.start(app)
             _state.update { it.copy(phoneDownloads = engine.downloads.value) }
         }
         viewModelScope.launch {
@@ -362,6 +374,13 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         if (clean.isBlank()) return null
         val tmdbOn = MetadataSource.TMDB.id in enabled && settings.tmdbKey.isNotBlank()
 
+        // Un episode a sa propre fiche : affiche et resume de l'episode valent mieux
+        // que ceux de la serie (SxxEyy reconnu dans le nom du fichier).
+        val episode = Episode.parse(clean)
+        if (episode != null && MetadataSource.TVMAZE.id in enabled) {
+            tvmaze.episode(episode.show, episode.season, episode.number)?.let { return it }
+        }
+
         if (tmdbOn && (type == MediaType.MOVIE || type == MediaType.SERIES)) {
             tmdb.lookup(settings.tmdbKey, clean, year)?.let { return it.copy(provider = "TMDB") }
         }
@@ -400,7 +419,8 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             pending.forEach { title ->
                 try {
-                    val info = metadataFor(title, MediaType.MOVIE, MediaTitle.yearOf(title))
+                    val type = if (Episode.parse(title) != null) MediaType.SERIES else MediaType.MOVIE
+                    val info = metadataFor(title, type, MediaTitle.yearOf(title))
                     if (info != null) {
                         _state.update { it.copy(libraryTmdb = it.libraryTmdb + (title to info)) }
                     }
@@ -763,7 +783,17 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
      * integre affiche en plus le code d'erreur exact quand le flux est refuse.
      */
     fun playInApp(context: Context, download: TrackedDownload) = launchPlayback(download) { target ->
-        PlayerActivity.start(context, target.url, target.title)
+        val settings = _state.value.settings
+        PlayerActivity.start(
+            context = context,
+            url = target.url,
+            title = target.title,
+            // La position est memorisee par tache Freebox : elle survit a la fermeture.
+            playId = "fb:${download.taskId}",
+            query = prettyTitle(download.title),
+            openSubtitlesKey = settings.openSubtitlesKey,
+            subtitleLanguages = settings.subtitleLanguages,
+        )
     }
 
     /** Lit le media dans VLC (le lecteur integre est le choix par defaut). */
@@ -1494,7 +1524,46 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             message("Fichier introuvable : il a peut-être été déplacé ou supprimé")
             return
         }
-        PlayerActivity.start(context, uri, download.name)
+        val settings = _state.value.settings
+        PlayerActivity.start(
+            context = context,
+            url = uri,
+            title = download.name,
+            playId = "ph:${download.id}",
+            query = prettyTitle(download.name),
+            // Les .srt livres avec le torrent sont proposes directement.
+            subtitles = engine.subtitleFiles(download.id),
+            openSubtitlesKey = settings.openSubtitlesKey,
+            subtitleLanguages = settings.subtitleLanguages,
+        )
+    }
+
+    /** Position memorisee d'un media, pour la carte de la bibliotheque. */
+    fun positionOf(mediaKey: String): PositionStore.Position? =
+        runCatching { positions.get(mediaKey) }.getOrNull()
+
+    /** Suppression groupee : Freebox (fichiers effaces) puis telephone. */
+    fun deleteSelection(
+        freebox: List<TrackedDownload>,
+        phone: List<PhoneDownload>,
+    ) {
+        freebox.forEach { download -> deleteFromDisk(download) }
+        phone.forEach { item -> removePhoneDownload(item.id, deleteFiles = true) }
+        message(
+            when (val total = freebox.size + phone.size) {
+                0 -> "Aucune sélection"
+                1 -> "1 téléchargement supprimé"
+                else -> "$total téléchargements supprimés"
+            },
+        )
+    }
+
+    fun setOpenSubtitlesKey(value: String) {
+        viewModelScope.launch { repo.setOpenSubtitlesKey(value) }
+    }
+
+    fun setSubtitleLanguages(value: String) {
+        viewModelScope.launch { repo.setSubtitleLanguages(value) }
     }
 
     fun message(text: String) {

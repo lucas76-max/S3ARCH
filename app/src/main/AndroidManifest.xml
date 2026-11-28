@@ -64,9 +64,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Lecteur : image dans l'image (Android 8+) et rotation sans recreation. -->
         <activity
             android:name=".ui.player.PlayerActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|layoutDirection"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
             android:exported="false"
             android:theme="@style/Theme.S3ARCH" />
 

@@ -444,6 +444,10 @@ data class AppSettings(
     val enabledMetadata: Set<String> = MetadataSource.defaultEnabled,
     /** Tracker Archive.org, sans cle API : actif par defaut. */
     val archiveEnabled: Boolean = true,
+    /** Cle OpenSubtitles.com (facultative) : recherche de sous-titres dans le lecteur. */
+    val openSubtitlesKey: String = "",
+    /** Langues de sous-titres demandees, dans l'ordre de preference. */
+    val subtitleLanguages: String = "fr,en",
 ) {
 
     val hasPhoneTarget: Boolean get() = TARGET_PHONE in downloadTargets

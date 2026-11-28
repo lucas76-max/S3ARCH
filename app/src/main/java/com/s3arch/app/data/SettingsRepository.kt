@@ -76,6 +76,8 @@ class SettingsRepository(private val context: Context) {
             rawgKey = prefs[RAWG_KEY] ?: "",
             enabledMetadata = prefs[ENABLED_METADATA] ?: MetadataSource.defaultEnabled,
             archiveEnabled = prefs[ARCHIVE_ENABLED] ?: true,
+            openSubtitlesKey = prefs[OPENSUBTITLES_KEY] ?: "",
+            subtitleLanguages = prefs[SUBTITLE_LANGUAGES] ?: "fr,en",
         )
     }
 
@@ -90,6 +92,16 @@ class SettingsRepository(private val context: Context) {
             val current = prefs[ENABLED_METADATA] ?: MetadataSource.defaultEnabled
             prefs[ENABLED_METADATA] = if (source.id in current) current - source.id else current + source.id
         }
+    }
+
+    /** Cle OpenSubtitles.com (recherche de sous-titres). */
+    suspend fun setOpenSubtitlesKey(value: String) {
+        context.dataStore.edit { it[OPENSUBTITLES_KEY] = value.trim() }
+    }
+
+    /** Langues de sous-titres demandees (`fr,en` par defaut). */
+    suspend fun setSubtitleLanguages(value: String) {
+        context.dataStore.edit { it[SUBTITLE_LANGUAGES] = value.trim().ifBlank { "fr,en" } }
     }
 
     /** Active ou coupe le tracker Archive.org (sans cle API). */
@@ -151,6 +163,8 @@ class SettingsRepository(private val context: Context) {
                 .toSet()
                 .ifEmpty { MetadataSource.defaultEnabled }
             prefs[ARCHIVE_ENABLED] = config.archiveEnabled
+            if (config.openSubtitlesKey.isNotBlank()) prefs[OPENSUBTITLES_KEY] = config.openSubtitlesKey.trim()
+            prefs[SUBTITLE_LANGUAGES] = config.subtitleLanguages.ifBlank { "fr,en" }
             val targets = config.downloadTargets
                 .filter { it == TARGET_PHONE || it == TARGET_FREEBOX }
                 .toSet()
@@ -405,5 +419,7 @@ class SettingsRepository(private val context: Context) {
         val RAWG_KEY = stringPreferencesKey("rawg_key")
         val ENABLED_METADATA = stringSetPreferencesKey("enabled_metadata")
         val ARCHIVE_ENABLED = booleanPreferencesKey("archive_enabled")
+        val OPENSUBTITLES_KEY = stringPreferencesKey("opensubtitles_key")
+        val SUBTITLE_LANGUAGES = stringPreferencesKey("subtitle_languages")
     }
 }

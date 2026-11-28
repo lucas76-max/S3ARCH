@@ -2,9 +2,11 @@ package com.s3arch.app.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Movie
@@ -68,7 +72,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.s3arch.app.data.Episode
 import com.s3arch.app.data.FreeboxTask
+import com.s3arch.app.data.PositionStore
 import com.s3arch.app.data.TmdbInfo
 import com.s3arch.app.data.TrackedDownload
 import com.s3arch.app.util.statusLabel
@@ -125,6 +131,14 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
     var showAddSources by remember { mutableStateOf(false) }
     var phoneDetail by remember { mutableStateOf<PhoneDownload?>(null) }
     var freeboxDetail by remember { mutableStateOf<TrackedDownload?>(null) }
+    // Selection multiple : un appui long sur une carte entre en selection, puis un
+    // appui simple ajoute ou retire. Le bouton de la barre supprime d'un coup.
+    var selection by remember { mutableStateOf(emptySet<String>()) }
+    var confirmBulk by remember { mutableStateOf(false) }
+    val selectionMode = selection.isNotEmpty()
+    fun toggle(key: String) {
+        selection = if (key in selection) selection - key else selection + key
+    }
     val torrentPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -147,8 +161,27 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
             },
             icon = Icons.Rounded.VideoLibrary,
             trailing = {
-                IconButton(onClick = { showAddSources = true }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Ajouter un téléchargement")
+                if (selectionMode) {
+                    Text(
+                        "${selection.size}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    IconButton(onClick = { confirmBulk = true }) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Supprimer la sélection",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    IconButton(onClick = { selection = emptySet() }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Annuler la sélection")
+                    }
+                } else {
+                    IconButton(onClick = { showAddSources = true }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Ajouter un téléchargement")
+                    }
                 }
             },
         )
@@ -193,28 +226,52 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                             state.phoneStorageLabel.ifBlank { "Aucun dossier choisi" },
                         )
                     }
-                    items(items = state.phoneDownloads, key = { "phone-" + it.id }) { download ->
-                        PhoneLibraryCard(
-                            download = download,
-                            info = state.libraryTmdb[vm.prettyTitle(download.name)],
-                            onOpen = { phoneDetail = download },
-                            onPlay = { vm.playPhoneDownload(context, download) },
-                        )
+                    groupBySeason(state.phoneDownloads) { it.name }.forEach { group ->
+                        group.title?.let { label ->
+                            item(key = "ph-season-" + group.key) {
+                                SeasonLabel(label, group.items.size)
+                            }
+                        }
+                        items(items = group.items, key = { "phone-" + it.id }) { download ->
+                            val key = "ph:" + download.id
+                            PhoneLibraryCard(
+                                download = download,
+                                info = state.libraryTmdb[vm.prettyTitle(download.name)],
+                                position = vm.positionOf(key),
+                                selected = key in selection,
+                                selectionMode = selectionMode,
+                                onToggleSelect = { toggle(key) },
+                                onOpen = { phoneDetail = download },
+                                onPlay = { vm.playPhoneDownload(context, download) },
+                            )
+                        }
                     }
                 }
                 if (state.tracked.isNotEmpty()) {
                     item(key = "freebox-header") {
                         SectionLabel("Sur la Freebox", state.settings.freeboxDownloadDir)
                     }
-                    items(items = state.tracked, key = { it.taskId }) { download ->
-                        FreeboxLibraryCard(
-                            download = download,
-                            task = state.tasks[download.taskId],
-                            info = state.libraryTmdb[vm.prettyTitle(download.title)],
-                            playing = state.playingId == download.taskId,
-                            onOpen = { freeboxDetail = download },
-                            onPlay = { vm.playInApp(context, download) },
-                        )
+                    groupBySeason(state.tracked) { it.title }.forEach { group ->
+                        group.title?.let { label ->
+                            item(key = "fb-season-" + group.key) {
+                                SeasonLabel(label, group.items.size)
+                            }
+                        }
+                        items(items = group.items, key = { it.taskId }) { download ->
+                            val key = "fb:" + download.taskId
+                            FreeboxLibraryCard(
+                                download = download,
+                                task = state.tasks[download.taskId],
+                                info = state.libraryTmdb[vm.prettyTitle(download.title)],
+                                position = vm.positionOf(key),
+                                playing = state.playingId == download.taskId,
+                                selected = key in selection,
+                                selectionMode = selectionMode,
+                                onToggleSelect = { toggle(key) },
+                                onOpen = { freeboxDetail = download },
+                                onPlay = { vm.playInApp(context, download) },
+                            )
+                        }
                     }
                 }
             }
@@ -374,6 +431,104 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
             },
         )
     }
+    if (confirmBulk) {
+        val phoneIds = selection.filter { it.startsWith("ph:") }.map { it.removePrefix("ph:") }.toSet()
+        val taskIds = selection.filter { it.startsWith("fb:") }.map { it.removePrefix("fb:") }.toSet()
+        val phoneItems = state.phoneDownloads.filter { it.id in phoneIds }
+        val freeboxItems = state.tracked.filter { it.taskId in taskIds }
+        AlertDialog(
+            onDismissRequest = { confirmBulk = false },
+            icon = { Icon(Icons.Rounded.DeleteForever, contentDescription = null) },
+            title = { Text("Supprimer ${selection.size} téléchargement(s) ?") },
+            text = {
+                Text(
+                    "Les fichiers seront effacés du téléphone et, pour les transferts Freebox, " +
+                        "du disque de la box. La suppression est définitive.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteSelection(freeboxItems, phoneItems)
+                        selection = emptySet()
+                        confirmBulk = false
+                    },
+                ) {
+                    Text("Supprimer", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBulk = false }) { Text("Annuler") }
+            },
+        )
+    }
+}
+
+/** Groupe d'une liste : une saison de serie, ou un media isole. */
+private class SeasonGroup<T>(val key: String, val title: String?, val items: List<T>)
+
+/**
+ * Regroupe les medias par serie et par saison quand le nom contient `SxxEyy`.
+ * L'ordre d'apparition est conserve, seuls les episodes d'une saison sont tries.
+ */
+private fun <T> groupBySeason(items: List<T>, titleOf: (T) -> String): List<SeasonGroup<T>> {
+    val buckets = LinkedHashMap<String, MutableList<T>>()
+    items.forEach { item ->
+        val title = titleOf(item)
+        val episode = Episode.parse(title)
+        val key = episode?.let { "s:${it.show.lowercase()}|${it.season}" } ?: "i:$title"
+        buckets.getOrPut(key) { mutableListOf() } += item
+    }
+    return buckets.map { (key, list) ->
+        val episodes = list.mapNotNull { Episode.parse(titleOf(it)) }
+        val ordered = if (episodes.size == list.size) {
+            list.sortedBy { Episode.parse(titleOf(it))?.number ?: 0 }
+        } else {
+            list
+        }
+        val first = episodes.firstOrNull()
+        SeasonGroup(
+            key = key,
+            title = if (first != null && episodes.size > 1) {
+                "${first.show} · ${first.seasonLabel}"
+            } else {
+                null
+            },
+            items = ordered,
+        )
+    }
+}
+
+@Composable
+private fun SeasonLabel(title: String, count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            "$count épisode${if (count > 1) "s" else ""}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private fun formatClock(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val seconds = total % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+    else "%d:%02d".format(minutes, seconds)
 }
 
 @Composable
@@ -473,10 +628,15 @@ private fun ProgressBlock(
 }
 
 /** Carte d'un téléchargement sur le téléphone : affiche, titre lisible, bouton « Lire ». */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhoneLibraryCard(
     download: PhoneDownload,
     info: TmdbInfo?,
+    position: PositionStore.Position?,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
 ) {
@@ -487,8 +647,9 @@ private fun PhoneLibraryCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                if (selected) 2.dp else 1.dp,
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                 RoundedCornerShape(28.dp),
             ),
         shape = RoundedCornerShape(28.dp),
@@ -498,7 +659,10 @@ private fun PhoneLibraryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpen),
+                    .combinedClickable(
+                        onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                        onLongClick = onToggleSelect,
+                    ),
                 verticalAlignment = Alignment.Top,
             ) {
                 LibraryPoster(
@@ -544,6 +708,23 @@ private fun PhoneLibraryCard(
                             },
                         )
                     }
+                    if (done && position != null) {
+                        Spacer(Modifier.height(10.dp))
+                        WaveProgress(
+                            progress = position.fraction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
+                            color = MaterialTheme.colorScheme.tertiary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Reprendre à ${formatClock(position.positionMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     if (!done) {
                         Spacer(Modifier.height(10.dp))
                         ProgressBlock(
@@ -583,12 +764,17 @@ private fun PhoneLibraryCard(
 }
 
 /** Carte d'un téléchargement Freebox : même présentation, mêmes actions dans la fiche. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FreeboxLibraryCard(
     download: TrackedDownload,
     task: FreeboxTask?,
     info: TmdbInfo?,
+    position: PositionStore.Position?,
     playing: Boolean,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
 ) {
@@ -601,8 +787,9 @@ private fun FreeboxLibraryCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                if (selected) 2.dp else 1.dp,
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                 RoundedCornerShape(28.dp),
             ),
         shape = RoundedCornerShape(28.dp),
@@ -612,7 +799,10 @@ private fun FreeboxLibraryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpen),
+                    .combinedClickable(
+                        onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                        onLongClick = onToggleSelect,
+                    ),
                 verticalAlignment = Alignment.Top,
             ) {
                 LibraryPoster(
@@ -649,6 +839,23 @@ private fun FreeboxLibraryCard(
                                 error -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.tertiary
                             },
+                        )
+                    }
+                    if (done && position != null) {
+                        Spacer(Modifier.height(10.dp))
+                        WaveProgress(
+                            progress = position.fraction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
+                            color = MaterialTheme.colorScheme.tertiary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Reprendre à ${formatClock(position.positionMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
                         )
                     }
                     if (!done) {
