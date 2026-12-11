@@ -111,6 +111,20 @@ fun SearchScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    // Suggestions tirees de la bibliotheque : les titres deja telecharges, sans les
+    // termes deja presents dans l'historique.
+    val librarySuggestions = remember(
+        state.phoneDownloads,
+        state.tracked,
+        state.settings.searchHistory,
+    ) {
+        val history = state.settings.searchHistory.map { it.lowercase() }
+        (state.phoneDownloads.map { it.name } + state.tracked.map { it.title })
+            .map { vm.prettyTitle(it) }
+            .filter { it.length >= 2 && it.lowercase() !in history }
+            .distinctBy { it.lowercase() }
+            .take(6)
+    }
     // Seuls les trackers actives ET configures restent visibles ; les autres se
     // rejoignent depuis le bouton « Ajouter plus de trackers ».
     val sources = state.settings.sources()
@@ -296,6 +310,20 @@ fun SearchScreen(
                                 )
                             }
                         }
+                    }
+
+                    // Suggestions issues de la bibliotheque : un appui relance la recherche.
+                    if (query.isBlank() && !state.searching && librarySuggestions.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        SuggestionRow(
+                            label = "Bibliothèque",
+                            items = librarySuggestions,
+                            onPick = { title ->
+                                query = title
+                                vm.setQuery(title)
+                                vm.search(title)
+                            },
+                        )
                     }
 
                     AnimatedVisibility(visible = state.searching) {
@@ -1031,6 +1059,44 @@ private fun ResultDetailsDialog(
                         Text("Télécharger")
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Rangee de puces suggerees : historique de recherche ou titres de la bibliotheque. */
+@Composable
+private fun SuggestionRow(
+    label: String,
+    items: List<String>,
+    onPick: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        items.forEach { item ->
+            Surface(
+                onClick = { onPick(item) },
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Text(
+                    item,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
             }
         }
     }
