@@ -23,8 +23,8 @@ android {
         applicationId = "com.s3arch.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.6.9"
+        versionCode = 37
+        versionName = "1.6.10"
     }
 
     signingConfigs {
