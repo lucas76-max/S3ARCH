@@ -3,31 +3,45 @@ package com.s3arch.app.ui
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import com.s3arch.app.BuildConfig
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.s3arch.app.data.AppSettings
+import com.s3arch.app.data.ArchiveClient
+import com.s3arch.app.data.BottomBarStyle
 import com.s3arch.app.data.ConfigExport
+import com.s3arch.app.data.Episode
+import com.s3arch.app.data.PositionStore
 import com.s3arch.app.data.FreeboxApi
 import com.s3arch.app.data.FreeboxException
 import com.s3arch.app.data.KeyImport
+import com.s3arch.app.data.LibrarySort
 import com.s3arch.app.data.PlaybackKeepAlive
+import com.s3arch.app.data.RawgClient
 import com.s3arch.app.data.FreeboxTask
+import com.s3arch.app.data.ItunesClient
 import com.s3arch.app.data.MediaType
+import com.s3arch.app.data.MetadataSource
 import com.s3arch.app.data.MediaTitle
 import com.s3arch.app.data.SearchFilters
 import com.s3arch.app.data.SettingsRepository
 import com.s3arch.app.data.SortMode
+import com.s3arch.app.data.ThemeMode
 import com.s3arch.app.data.TmdbClient
 import com.s3arch.app.data.TmdbInfo
+import com.s3arch.app.data.TvmazeClient
 import com.s3arch.app.data.TorrentResult
 import com.s3arch.app.data.TorznabClient
 import com.s3arch.app.data.Tracker
 import com.s3arch.app.data.TrackerException
 import com.s3arch.app.data.TrackerSource
 import com.s3arch.app.data.TrackedDownload
+import com.s3arch.app.data.withoutDuplicates
 import com.s3arch.app.data.UpdateException
 import com.s3arch.app.data.UpdateRepository
 import com.s3arch.app.data.VlcProxyServer
@@ -49,6 +63,7 @@ import com.s3arch.app.torrent.spaceProblem
 import com.s3arch.app.util.ApkInstaller
 import com.s3arch.app.util.AppLog
 import com.s3arch.app.util.DownloadUrls
+import com.s3arch.app.util.DownloadNotifier
 import com.s3arch.app.ui.player.PlayerActivity
 import com.s3arch.app.util.VlcLauncher
 import com.s3arch.app.util.formatBytes
@@ -129,11 +144,25 @@ data class UiState(
     val targetPrompt: DownloadRequest? = null,
     /** Confirmation demandee avant un telechargement de plus de 10 Go. */
     val sizeWarning: DownloadRequest? = null,
+    /**
+     * Trackers qui ont repondu au ping de demarrage (`true`) ou non (`false`).
+     * Un tracker absent de la table n'a pas encore ete teste : il reste interroge.
+     */
+    val sourceHealth: Map<String, Boolean> = emptyMap(),
+    /** Liens recus depuis une autre application, a confirmer dans la bibliotheque. */
+    val sharedSources: String? = null,
+    /** Onglet a ouvrir a la demande (notification, partage). */
+    val requestedTab: Int? = null,
     /** Fiches TMDB deja recuperees, indexees par « tracker:id ». */
     val tmdb: Map<String, TmdbInfo> = emptyMap(),
+    /** Fiches de la bibliotheque, indexees par titre normalise. */
+    val libraryTmdb: Map<String, TmdbInfo> = emptyMap(),
 ) {
     /** Vrai quand la box a explicitement refuse le droit utile au VPN. */
     val needsSettingsRight: Boolean get() = freeboxRights?.contains("settings") == false
+
+    /** Octets deja ecrits sur le telephone (bibliotheque locale). */
+    val libraryBytes: Long get() = phoneDownloads.sumOf { it.doneBytes }
 }
 
 class S3archViewModel(app: Application) : AndroidViewModel(app) {
@@ -145,9 +174,16 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     private val updates = UpdateRepository(app)
     private val engine = PhoneEngine.get(app)
     private val tmdb = TmdbClient()
+    private val tvmaze = TvmazeClient()
+    /** Positions de lecture, pour reprendre un media la ou il a ete quitte. */
+    val positions by lazy { PositionStore(app) }
+    private val itunes = ItunesClient()
+    private val rawg = RawgClient()
+    private val archive = ArchiveClient()
 
     /** Resultats deja interroges sur TMDB : evite les requetes en double. */
-    private val tmdbAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Fiches deja demandees, tous fournisseurs confondus (« tracker:id »). */
+    private val metadataAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Horodatage de la derniere sauvegarde des telechargements telephone. */
     private var lastPhoneSave = 0L
@@ -161,6 +197,9 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     @Volatile private var refreshing = false
+
+    /** Horodatage du dernier ping des trackers. */
+    @Volatile private var lastHealthProbe = 0L
 
     init {
         viewModelScope.launch {
@@ -177,13 +216,33 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         // Le moteur telephone vit au niveau de l'application : il faut lui redonner
         // la liste sauvegardee et son dossier avant le premier affichage.
         viewModelScope.launch {
+            // Le dossier doit etre installe **avant** la reprise : sinon la verification
+            // des fichiers termines regarderait dans le dossier par defaut et les
+            // signalerait a tort comme introuvables.
+            val settings = repo.settings.first()
+            engine.updateStorage(settings.phoneTreeUri.takeIf { it.isNotBlank() })
             engine.restore(repo.phoneDownloads.first())
             refreshPhoneStorage()
+            // Une reprise en cours a besoin du service de premier plan, sinon Android
+            // gelee le processus des que l'ecran se verrouille.
+            if (engine.downloads.value.any { it.isActive }) PhoneDownloadsService.start(app)
             _state.update { it.copy(phoneDownloads = engine.downloads.value) }
+            // Ping des trackers au demarrage : une source muette n'est plus attendue
+            // pendant les recherches.
+            probeSources(settings.enabledSources(), settings.archiveEnabled)
         }
         viewModelScope.launch {
             engine.downloads.collect { items ->
+                val before = _state.value.phoneDownloads
                 _state.update { it.copy(phoneDownloads = items) }
+                // Notification de fin, une seule fois par fichier : le bouton « Lire »
+                // ouvre directement le fichier telecharge.
+                items.forEach { item ->
+                    val was = before.firstOrNull { it.id == item.id }
+                    if (was != null && !was.isDone && item.isDone) {
+                        DownloadNotifier.notifyDone(getApplication(), item)
+                    }
+                }
                 // Une ecriture DataStore toutes les 800 ms userait la flash : on
                 // sauvegarde a la fin des transferts et au maximum toutes les 4 s.
                 val now = System.currentTimeMillis()
@@ -235,6 +294,38 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAccentColor(id: String) {
         viewModelScope.launch { repo.setAccentColor(id) }
+    }
+
+    /** Fond de l'application (systeme, clair, sombre, AMOLED). */
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { repo.setThemeMode(mode) }
+    }
+
+    /** Barre du bas : pastille flottante ou barre classique. */
+    fun setBottomBarStyle(style: BottomBarStyle) {
+        viewModelScope.launch { repo.setBottomBarStyle(style) }
+    }
+
+    /** Cle rawg.io (jeux video). */
+    fun setRawgKey(value: String) {
+        viewModelScope.launch {
+            repo.setRawgKey(value)
+            message(if (value.isBlank()) "Clé RAWG.io retirée" else "Clé RAWG.io enregistrée")
+        }
+    }
+
+    /** Active ou coupe une source de metadonnees. */
+    fun toggleMetadata(source: MetadataSource) {
+        viewModelScope.launch { repo.toggleMetadata(source) }
+    }
+
+    /** Active ou coupe le tracker Archive.org (sans cle API). */
+    fun toggleArchive() {
+        val enabled = !_state.value.settings.archiveEnabled
+        viewModelScope.launch {
+            repo.setArchiveEnabled(enabled)
+            message(if (enabled) "Archive.org activé" else "Archive.org masqué")
+        }
     }
 
     fun setEnabledTrackers(ids: Set<String>) {
@@ -301,35 +392,147 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     /** Fiche TMDB deja chargee pour ce resultat, s'il y en a une. */
     fun tmdbInfoFor(result: TorrentResult): TmdbInfo? = _state.value.tmdb[tmdbKeyOf(result)]
 
+    /** Titre lisible d'un nom de fichier (`Super.Mario.Bros…` devient `Super Mario Bros`). */
+    fun prettyTitle(raw: String): String = MediaTitle.normalize(raw)
+
     /**
-     * Recupere les affiches et resumes manquants, **20 resultats au maximum par appel**.
-     * L'ecran rappelle cette methode au fur et a mesure du defilement.
+     * Choisit la source la mieux adaptee au type de contenu et aux sources actives :
+     * TMDB pour les films et series, TVMaze pour les emissions, RAWG pour les jeux,
+     * iTunes en couverture generale. Renvoie `null` si aucune source ne repond.
      */
-    fun requestTmdb(results: List<TorrentResult>) {
-        val apiKey = _state.value.settings.tmdbKey.trim()
-        if (apiKey.isBlank()) return
-        val pending = results.filter { tmdbKeyOf(it) !in tmdbAsked }.take(20)
+    private suspend fun metadataFor(title: String, type: MediaType, year: Int?): TmdbInfo? {
+        val settings = _state.value.settings
+        val enabled = settings.enabledMetadata
+        val clean = MediaTitle.normalize(title).ifBlank { title.trim() }
+        if (clean.isBlank()) return null
+        val tmdbOn = MetadataSource.TMDB.id in enabled && settings.tmdbKey.isNotBlank()
+
+        // Un episode a sa propre fiche : affiche et resume de l'episode valent mieux
+        // que ceux de la serie (SxxEyy reconnu dans le nom du fichier).
+        val episode = Episode.parse(clean)
+        if (episode != null && MetadataSource.TVMAZE.id in enabled) {
+            tvmaze.episode(episode.show, episode.season, episode.number)?.let { return it }
+        }
+
+        if (tmdbOn && (type == MediaType.MOVIE || type == MediaType.SERIES)) {
+            tmdb.lookup(settings.tmdbKey, clean, year)?.let { return it.copy(provider = "TMDB") }
+        }
+        if (MetadataSource.TVMAZE.id in enabled && type == MediaType.SERIES) {
+            tvmaze.lookup(clean)?.let { return it }
+        }
+        if (MetadataSource.RAWG.id in enabled && settings.rawgKey.isNotBlank() && type == MediaType.GAME) {
+            rawg.lookup(settings.rawgKey, clean)?.let { return it }
+        }
+        // L'API iTunes ne reference plus les films et series : on ne l'interroge que
+        // pour ce qu'elle couvre encore (musique, applications, livres, podcasts).
+        if (MetadataSource.ITUNES.id in enabled &&
+            type != MediaType.MOVIE && type != MediaType.SERIES
+        ) {
+            itunes.lookup(clean, type)?.let { return it }
+        }
+        // Dernier recours : TMDB couvre aussi les fiches sans categorie claire.
+        if (tmdbOn && type != MediaType.GAME) {
+            tmdb.lookup(settings.tmdbKey, clean, year)?.let { return it.copy(provider = "TMDB") }
+        }
+        return null
+    }
+
+    /**
+     * Affiches de la bibliotheque : les telechargements gardent le nom brut du torrent,
+     * on interroge donc les sources par titre normalise, 20 au maximum par appel.
+     */
+    fun requestLibraryTmdb(titles: List<String>) {
+        val pending = titles
+            .map { MediaTitle.normalize(it) }
+            .filter { it.isNotBlank() && "lib:$it" !in metadataAsked }
+            .distinct()
+            .take(20)
         if (pending.isEmpty()) return
-        pending.forEach { tmdbAsked += tmdbKeyOf(it) }
+        pending.forEach { metadataAsked += "lib:$it" }
         viewModelScope.launch {
-            // Aucune erreur TMDB ne doit remonter : une affiche manquante n'est pas
-            // une raison d'interrompre la liste de resultats.
-            pending.forEach { result ->
+            pending.forEach { title ->
                 try {
-                    val title = MediaTitle.normalize(result.title)
-                    if (title.isNotBlank()) {
-                        val info = tmdb.lookup(apiKey, title, MediaTitle.yearOf(result.title))
-                        if (info != null) {
-                            _state.update { it.copy(tmdb = it.tmdb + (tmdbKeyOf(result) to info)) }
-                        }
+                    val type = if (Episode.parse(title) != null) MediaType.SERIES else MediaType.MOVIE
+                    val info = metadataFor(title, type, MediaTitle.yearOf(title))
+                    if (info != null) {
+                        _state.update { it.copy(libraryTmdb = it.libraryTmdb + (title to info)) }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    AppLog.warn("TMDB", "Fiche ignorée : ${e.message ?: e.javaClass.simpleName}")
+                    AppLog.warn("Métadonnées", "Affiche ignorée : ${e.message ?: e.javaClass.simpleName}")
                 }
             }
         }
+    }
+
+    /**
+     * Fiches des resultats visibles : **50 au maximum par appel**, et seulement pour les
+     * types couverts par une source active. L'ecran elargit la fenetre de 50 resultats
+     * des que le defilement depasse les 40 premiers.
+     */
+    fun requestMetadata(results: List<TorrentResult>) {
+        val pending = results.filter { tmdbKeyOf(it) !in metadataAsked }.take(50)
+        if (pending.isEmpty()) return
+        pending.forEach { metadataAsked += tmdbKeyOf(it) }
+        viewModelScope.launch {
+            // Aucune erreur de fournisseur ne doit remonter : une affiche manquante
+            // n'est pas une raison d'interrompre la liste de resultats.
+            pending.forEach { result ->
+                try {
+                    val info = metadataFor(
+                        result.title,
+                        result.mediaType,
+                        MediaTitle.yearOf(result.title),
+                    )
+                    if (info != null) {
+                        _state.update { it.copy(tmdb = it.tmdb + (tmdbKeyOf(result) to info)) }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.warn("Métadonnées", "Fiche ignorée : ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Ping de chaque source active, en parallele.
+     *
+     * Le resultat sert a la recherche suivante : une source qui ne repond pas est
+     * ecartee, au lieu d'etre attendue jusqu'au delai reseau.
+     */
+    private fun probeSources(sources: List<TrackerSource>, withArchive: Boolean) {
+        if (sources.isEmpty() && !withArchive) return
+        lastHealthProbe = System.currentTimeMillis()
+        viewModelScope.launch {
+            val outcomes = coroutineScope {
+                val jobs = sources
+                    .map { source -> async { source.id to torznab.probe(source) } }
+                    .toMutableList()
+                if (withArchive) {
+                    jobs += async { ArchiveClient.ARCHIVE_ID to archive.probe() }
+                }
+                jobs.awaitAll()
+            }
+            val health = outcomes.toMap()
+            _state.update { it.copy(sourceHealth = it.sourceHealth + health) }
+            val down = outcomes.filter { !it.second }.map { it.first }
+            if (down.isEmpty()) {
+                AppLog.info("Tracker", "Toutes les sources répondent")
+            } else {
+                AppLog.warn("Tracker", "Sans réponse, ignorées : ${down.joinToString(", ")}")
+            }
+        }
+    }
+
+    /** Re-ping apres un retour au premier plan (au plus une fois par minute). */
+    fun refreshSourceHealth() {
+        if (System.currentTimeMillis() - lastHealthProbe < 60_000) return
+        val settings = _state.value.settings
+        if (!settings.onboardingDone) return
+        probeSources(settings.enabledSources(), settings.archiveEnabled)
     }
 
     fun search(query: String = _state.value.query) {
@@ -339,22 +542,35 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val settings = _state.value.settings
-        val sources = settings.enabledSources()
-        if (sources.isEmpty()) {
-            message("Ajoutez une clé API dans les réglages pour lancer une recherche")
+        // Une source muette au demarrage n'est pas attendue : elle est ecartee.
+        val health = _state.value.sourceHealth
+        val configured = settings.enabledSources()
+        val sources = configured.filter { health[it.id] != false }
+        val skipped = configured.filter { health[it.id] == false }
+        // Archive.org ne demande aucune cle : il participe des qu'il est actif.
+        val useArchive = settings.archiveEnabled && health[ArchiveClient.ARCHIVE_ID] != false
+        if (sources.isEmpty() && !useArchive) {
+            message(
+                if (skipped.isNotEmpty() || (settings.archiveEnabled && !useArchive)) {
+                    "Aucun tracker ne répond : vérifiez le réseau, puis relancez la recherche"
+                } else {
+                    "Activez un tracker ou ajoutez une clé API dans les réglages"
+                },
+            )
             return
         }
+        val totalSources = sources.size + if (useArchive) 1 else 0
 
         viewModelScope.launch {
-            // Nouvelle recherche : les fiches TMDB precedentes ne correspondent plus.
-            tmdbAsked.clear()
+            // Nouvelle recherche : les fiches precedentes ne correspondent plus.
+            metadataAsked.clear()
             _state.update {
                 it.copy(
                     searching = true,
                     query = term,
                     trackerErrors = emptyMap(),
                     searchProgress = 0f,
-                    searchTotal = sources.size,
+                    searchTotal = totalSources,
                     tmdb = emptyMap(),
                 )
             }
@@ -362,17 +578,32 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             // aucun resultat : la progression reflete les flux réellement clotures.
             val finished = AtomicInteger(0)
             val outcomes = coroutineScope {
-                sources.map { source ->
+                val jobs = sources.map { source ->
                     async {
                         val outcome = runCatching { torznab.search(source, term) }
                         val done = finished.incrementAndGet()
-                        _state.update { it.copy(searchProgress = done.toFloat() / sources.size) }
+                        _state.update { it.copy(searchProgress = done.toFloat() / totalSources) }
                         source to outcome
                     }
-                }.awaitAll()
+                }.toMutableList()
+                if (useArchive) {
+                    jobs += async {
+                        val outcome = runCatching { archive.search(term, limit = 20) }
+                        val done = finished.incrementAndGet()
+                        _state.update { it.copy(searchProgress = done.toFloat() / totalSources) }
+                        TrackerSource(
+                            id = ArchiveClient.ARCHIVE_ID,
+                            label = ArchiveClient.ARCHIVE_LABEL,
+                            url = "https://archive.org",
+                            apiKey = "public",
+                        ) to outcome
+                    }
+                }
+                jobs.awaitAll()
             }
 
             val results = outcomes.flatMap { (_, result) -> result.getOrDefault(emptyList()) }
+                .withoutDuplicates()
                 .sortedWith(
                     compareBy(
                         { if (it.sizeBytes > 0) 0 else 1 },
@@ -382,7 +613,9 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
                 )
             val errors = outcomes.mapNotNull { (tracker, result) ->
                 result.exceptionOrNull()?.let { tracker.label to (it.message ?: "Erreur inconnue") }
-            }.toMap()
+            }.toMap() + skipped.associate { source ->
+                source.label to "Pas de réponse : ignoré pour cette recherche"
+            }
 
             _state.update {
                 it.copy(
@@ -634,7 +867,17 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
      * integre affiche en plus le code d'erreur exact quand le flux est refuse.
      */
     fun playInApp(context: Context, download: TrackedDownload) = launchPlayback(download) { target ->
-        PlayerActivity.start(context, target.url, target.title)
+        val settings = _state.value.settings
+        PlayerActivity.start(
+            context = context,
+            url = target.url,
+            title = target.title,
+            // La position est memorisee par tache Freebox : elle survit a la fermeture.
+            playId = "fb:${download.taskId}",
+            query = prettyTitle(download.title),
+            openSubtitlesKey = settings.openSubtitlesKey,
+            subtitleLanguages = settings.subtitleLanguages,
+        )
     }
 
     /** Lit le media dans VLC (le lecteur integre est le choix par defaut). */
@@ -1097,7 +1340,13 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(searching = true) }
             val outcome = runCatching { torznab.testConnection(source) }
-            _state.update { it.copy(searching = false) }
+            // Un test reussi remet la source dans les recherches suivantes.
+            _state.update {
+                it.copy(
+                    searching = false,
+                    sourceHealth = it.sourceHealth + (source.id to outcome.isSuccess),
+                )
+            }
             message(
                 outcome.getOrElse { e ->
                     (e as? TrackerException)?.message ?: "Échec du test : ${e.message}"
@@ -1260,6 +1509,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startPhone(request: DownloadRequest) {
         if (!ensurePhoneFolder()) return
+        if (!networkAllowsDownload()) return
         val sources = buildList {
             request.magnet?.let { phoneSourceOf(it) }?.let { add(it) }
             if (isEmpty()) request.url?.let { phoneSourceOf(it) }?.let { add(it) }
@@ -1287,6 +1537,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (target == TARGET_PHONE) {
             if (!ensurePhoneFolder()) return
+            if (!networkAllowsDownload()) return
             var added = 0
             lines.forEach { line ->
                 val source = phoneSourceOf(line)
@@ -1321,6 +1572,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     fun importTorrentFiles(context: Context, uris: List<Uri>) {
         if (uris.isEmpty()) return
         if (!ensurePhoneFolder()) return
+        if (!networkAllowsDownload()) return
         viewModelScope.launch {
             var added = 0
             uris.forEach { uri ->
@@ -1350,6 +1602,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     fun pausePhoneDownload(id: String) = engine.pause(id)
 
     fun resumePhoneDownload(id: String) {
+        if (!networkAllowsDownload()) return
         engine.resume(id)
         PhoneDownloadsService.start(getApplication())
     }
@@ -1365,7 +1618,194 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             message("Fichier introuvable : il a peut-être été déplacé ou supprimé")
             return
         }
-        PlayerActivity.start(context, uri, download.name)
+        val settings = _state.value.settings
+        PlayerActivity.start(
+            context = context,
+            url = uri,
+            title = download.name,
+            playId = "ph:${download.id}",
+            query = prettyTitle(download.name),
+            // Les .srt livres avec le torrent sont proposes directement.
+            subtitles = engine.subtitleFiles(download.id),
+            openSubtitlesKey = settings.openSubtitlesKey,
+            subtitleLanguages = settings.subtitleLanguages,
+        )
+    }
+
+    /** Position memorisee d'un media, pour la carte de la bibliotheque. */
+    fun positionOf(mediaKey: String): PositionStore.Position? =
+        runCatching { positions.get(mediaKey) }.getOrNull()
+
+    /** Suppression groupee : Freebox (fichiers effaces) puis telephone. */
+    fun deleteSelection(
+        freebox: List<TrackedDownload>,
+        phone: List<PhoneDownload>,
+    ) {
+        freebox.forEach { download -> deleteFromDisk(download) }
+        phone.forEach { item -> removePhoneDownload(item.id, deleteFiles = true) }
+        message(
+            when (val total = freebox.size + phone.size) {
+                0 -> "Aucune sélection"
+                1 -> "1 téléchargement supprimé"
+                else -> "$total téléchargements supprimés"
+            },
+        )
+    }
+
+    fun setOpenSubtitlesKey(value: String) {
+        viewModelScope.launch { repo.setOpenSubtitlesKey(value) }
+    }
+
+    fun setSubtitleLanguages(value: String) {
+        viewModelScope.launch { repo.setSubtitleLanguages(value) }
+    }
+
+    // ------------------------------------------------------------------ reseau et confort
+
+    /** Telechargement sur le telephone seulement sur un reseau non facture. */
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setWifiOnlyDownloads(enabled)
+            message(
+                if (enabled) "Téléchargement sur le téléphone : Wi-Fi uniquement"
+                else "Téléchargement sur le téléphone : tous les réseaux",
+            )
+        }
+    }
+
+    /** Ordre d'affichage de la bibliotheque. */
+    fun setLibrarySort(mode: LibrarySort) {
+        viewModelScope.launch { repo.setLibrarySort(mode) }
+    }
+
+    /**
+     * Un reseau facture (donnees mobiles) est refuse quand « Wi-Fi uniquement » est actif.
+     *
+     * Un reseau inconnu n'est pas bloque : hors ligne, l'utilisateur doit garder la
+     * possibilite de lancer un transfert qui demarrera plus tard.
+     */
+    private fun networkAllowsDownload(): Boolean {
+        if (!_state.value.settings.wifiOnlyDownloads) return true
+        val manager = getApplication<Application>()
+            .getSystemService(ConnectivityManager::class.java) ?: return true
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return true
+        val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        if (metered) {
+            message("Wi-Fi uniquement : connectez-vous à un Wi-Fi ou changez le réglage")
+            return false
+        }
+        return true
+    }
+
+    /** Met en pause tous les transferts du telephone. */
+    fun pauseAllPhoneDownloads() {
+        val active = engine.downloads.value.filter { it.isActive }
+        if (active.isEmpty()) {
+            message("Aucun téléchargement en cours")
+            return
+        }
+        active.forEach { engine.pause(it.id) }
+        message("${active.size} téléchargement(s) en pause")
+    }
+
+    /** Reprend tous les transferts du telephone en pause. */
+    fun resumeAllPhoneDownloads() {
+        if (!networkAllowsDownload()) return
+        val paused = engine.downloads.value.filter {
+            !it.isDone && it.state == PhoneDownload.STATE_PAUSED
+        }
+        if (paused.isEmpty()) {
+            message("Aucun téléchargement en pause")
+            return
+        }
+        paused.forEach { engine.resume(it.id) }
+        PhoneDownloadsService.start(getApplication())
+        message("${paused.size} téléchargement(s) repris")
+    }
+
+    /**
+     * Lien recu depuis une autre application (partage, magnet, fichier .torrent).
+     *
+     * Avec deux destinations possibles, la bibliotheque demande laquelle utiliser :
+     * le texte est transmis au dialogue d'ajout, deja rempli.
+     */
+    fun importSharedText(text: String) {
+        val lines = parseSourceLines(text)
+        if (lines.isEmpty()) {
+            message("Lien non reconnu : magnet ou adresse .torrent attendu")
+            return
+        }
+        val targets = _state.value.settings.downloadTargets
+        when {
+            TARGET_FREEBOX in targets && TARGET_PHONE in targets -> {
+                _state.update { it.copy(sharedSources = lines.joinToString("\n"), requestedTab = 1) }
+            }
+            TARGET_FREEBOX in targets -> addManualSources(text, TARGET_FREEBOX, getApplication())
+            else -> addManualSources(text, TARGET_PHONE, getApplication())
+        }
+    }
+
+    fun consumeSharedSources() {
+        _state.update { it.copy(sharedSources = null) }
+    }
+
+    fun consumeRequestedTab() {
+        _state.update { it.copy(requestedTab = null) }
+    }
+
+    /** Traite un intent entrant : partage d'un lien, magnet, ou lecture depuis une notification. */
+    fun handleIncomingIntent(context: Context, intent: Intent?) {
+        if (intent == null) return
+        val playId = intent.getStringExtra(DownloadNotifier.EXTRA_PLAY_PHONE)
+        if (!playId.isNullOrBlank()) {
+            val download = _state.value.phoneDownloads.firstOrNull { it.id == playId }
+            if (download != null) {
+                playPhoneDownload(context, download)
+            } else {
+                message("Fichier introuvable : il a peut-être été supprimé")
+                _state.update { it.copy(requestedTab = 1) }
+            }
+            return
+        }
+        intent.getIntExtra(DownloadNotifier.EXTRA_TAB, -1).takeIf { it >= 0 }?.let { requested ->
+            _state.update { it.copy(requestedTab = requested) }
+        }
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
+        if (!text.isNullOrBlank()) importSharedText(text)
+    }
+
+    /** Journal + configuration sans secret, pret a etre partage pour un rapport de bug. */
+    fun shareLogs(context: Context) {
+        val settings = _state.value.settings
+        val text = buildString {
+            appendLine("S3ARCH ${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})")
+            appendLine(
+                "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) — " +
+                    "${Build.MANUFACTURER} ${Build.MODEL}",
+            )
+            appendLine("Trackers actifs : " + settings.enabledSources().joinToString(", ") { it.label })
+            appendLine("Freebox : " + if (settings.freeboxConfigured) "configurée" else "non configurée")
+            appendLine("Dossier téléphone : " + engine.storageLabel.ifBlank { "aucun" })
+            appendLine("Espace libre : " + formatBytes(engine.freeBytes()))
+            appendLine("Téléchargements téléphone : ${_state.value.phoneDownloads.size}")
+            appendLine("Transferts Freebox : ${_state.value.tracked.size}")
+            appendLine("----------------------------------------")
+            append(AppLog.asText().takeLast(30_000))
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Journal S3ARCH ${BuildConfig.VERSION_NAME}")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(send, "Envoyer le journal").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { message("Aucune application pour envoyer le journal") }
     }
 
     fun message(text: String) {

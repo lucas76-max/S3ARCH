@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.system.Os
 import androidx.documentfile.provider.DocumentFile
+import com.s3arch.app.data.SubtitleFiles
 import com.s3arch.app.util.AppLog
 import java.io.File
 import java.io.IOException
@@ -142,6 +143,10 @@ interface PhoneStorage {
     fun freeBytes(): Long
     fun open(relativePath: String, expectedLength: Long = 0L): StorageChannel
     fun exists(relativePath: String): Boolean
+    /** Taille reelle du fichier, ou `null` s'il n'existe pas. */
+    fun size(relativePath: String): Long?
+    /** Sous-titres presents a cote du fichier : nom lisible vers URI. */
+    fun siblings(relativePath: String): List<Pair<String, String>>
     fun delete(relativePath: String): Boolean
     fun deleteTree(relativeDir: String): Boolean
     fun uri(relativePath: String): String?
@@ -174,6 +179,21 @@ class FolderStorage(private val root: File, private val displayLabel: String? = 
     }
 
     override fun exists(relativePath: String): Boolean = File(root, relativePath).exists()
+
+    override fun size(relativePath: String): Long? =
+        File(root, relativePath).takeIf { it.isFile }?.length()
+
+    override fun siblings(relativePath: String): List<Pair<String, String>> {
+        val file = File(root, relativePath)
+        val directory = file.parentFile ?: return emptyList()
+        return runCatching {
+            directory.listFiles()
+                ?.filter { it.isFile && SubtitleFiles.isSubtitle(it.name) }
+                ?.sortedBy { it.name }
+                ?.map { it.name to Uri.fromFile(it).toString() }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+    }
 
     override fun delete(relativePath: String): Boolean = runCatching {
         File(root, relativePath).delete()
@@ -240,6 +260,25 @@ class TreeStorage(private val context: Context, private val treeUri: Uri) : Phon
 
     override fun exists(relativePath: String): Boolean =
         locate(relativePath, createDirs = false, createFile = false)?.exists() == true
+
+    override fun size(relativePath: String): Long? =
+        locate(relativePath, createDirs = false, createFile = false)
+            ?.takeIf { it.isFile }
+            ?.length()
+
+    override fun siblings(relativePath: String): List<Pair<String, String>> {
+        var directory = root ?: return emptyList()
+        val parts = segments(relativePath).dropLast(1)
+        for (name in parts) {
+            directory = directory.findFile(name)?.takeIf { it.isDirectory } ?: return emptyList()
+        }
+        return runCatching {
+            directory.listFiles()
+                .filter { it.isFile && SubtitleFiles.isSubtitle(it.name.orEmpty()) }
+                .sortedBy { it.name.orEmpty() }
+                .map { (it.name ?: "sous-titre") to it.uri.toString() }
+        }.getOrDefault(emptyList())
+    }
 
     override fun delete(relativePath: String): Boolean =
         runCatching { locate(relativePath, createDirs = false, createFile = false)?.delete() == true }

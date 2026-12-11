@@ -95,13 +95,42 @@ class PhoneEngine private constructor(context: Context) {
         }
     }
 
-    /** Installe la liste persistee : les telechargements actifs repassent en pause. */
-    fun restore(records: List<PhoneDownload>) {
+    /**
+     * Installe la liste persistee, puis **reprend** ce qui etait en cours.
+     *
+     * Au redemarrage, un telechargement interrompu repart de lui-meme : le moteur
+     * relit les pieces deja ecrites sur le disque (verification complete, piece par
+     * piece) avant de demander le reste aux pairs. Un fichier termine mais incomplet
+     * (taille differente de celle du torrent, fichier deplace) est signale sur sa
+     * carte au lieu d'etre propose a la lecture.
+     */
+    fun restore(records: List<PhoneDownload>, autoResume: Boolean = true) {
         if (_downloads.value.isNotEmpty()) return
+        val interrupted = records.filter { it.isActive }
         _downloads.value = records.map { record ->
             if (record.isActive) record.copy(state = PhoneDownload.STATE_PAUSED, rateBps = 0L, peers = 0)
             else record
         }
+        _downloads.value.filter { it.isDone || it.isSeeding }.forEach { checkIntegrity(it) }
+        if (interrupted.isEmpty()) return
+        AppLog.info("Téléphone", "Reprise de ${interrupted.size} téléchargement(s) après redémarrage")
+        // Sur un reseau facture, les transferts restent en pause jusqu'a une reprise manuelle.
+        if (!autoResume) return
+        interrupted.forEach { resume(it.id) }
+    }
+
+    /** Verifie qu'un fichier termine a bien la taille annoncee par le torrent. */
+    private fun checkIntegrity(record: PhoneDownload) {
+        val path = record.savePath.takeIf { it.isNotBlank() } ?: record.name
+        val size = runCatching { storage.size(path) }.getOrNull()
+        val problem = when {
+            size == null -> "Fichier introuvable : il a peut-être été déplacé ou supprimé"
+            record.totalBytes > 0L && size < record.totalBytes ->
+                "Fichier incomplet : ${record.doneBytes.coerceAtMost(size)} octets sur ${record.totalBytes}"
+            else -> null
+        } ?: return
+        AppLog.warn("Téléphone", "${record.name} : $problem")
+        update(record.id) { it.copy(error = problem) }
     }
 
     fun enqueue(source: PhoneSource, title: String?, tracker: String? = null): PhoneDownload {
@@ -178,6 +207,13 @@ class PhoneEngine private constructor(context: Context) {
         if (!record.isDone) return null
         val path = record.savePath.takeIf { it.isNotBlank() } ?: record.name
         return runCatching { storage.uri(path) }.getOrNull()
+    }
+
+    /** Sous-titres presents a cote du fichier telecharge (`.srt`, `.ass`, `.vtt`). */
+    fun subtitleFiles(id: String): List<Pair<String, String>> {
+        val record = current(id) ?: return emptyList()
+        val path = record.savePath.takeIf { it.isNotBlank() } ?: record.name
+        return runCatching { storage.siblings(path) }.getOrDefault(emptyList())
     }
 
     private fun update(id: String, transform: (PhoneDownload) -> PhoneDownload) {

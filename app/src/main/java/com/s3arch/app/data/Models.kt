@@ -181,6 +181,18 @@ enum class SortMode(val id: String, val label: String) {
     }
 }
 
+/** Ordre d'affichage de la bibliotheque (telephone et Freebox). */
+enum class LibrarySort(val id: String, val label: String) {
+    RECENT("recent", "Plus récents"),
+    NAME("name", "Nom A → Z"),
+    SIZE_DESC("size_desc", "Taille décroissante"),
+    SIZE_ASC("size_asc", "Taille croissante");
+
+    companion object {
+        fun fromId(id: String?): LibrarySort = entries.firstOrNull { it.id == id } ?: RECENT
+    }
+}
+
 /** Applique l'ordre choisi ; les tailles inconnues restent en fin de liste. */
 fun List<TorrentResult>.sortedFor(mode: SortMode): List<TorrentResult> = when (mode) {
     SortMode.SIZE_ASC -> sortedWith(
@@ -228,7 +240,41 @@ data class TorrentResult(
     val category: String? = null,
     val publishDate: String? = null,
     val mediaType: MediaType = MediaType.OTHER,
+    /**
+     * Nombre d'autres trackers qui proposent la meme release.
+     *
+     * Les doublons sont retires par [withoutDuplicates] : une seule ligne reste,
+     * avec le meilleur essaim et le nombre de trackers qui la proposent.
+     */
+    val alsoOn: Int = 0,
 )
+
+/**
+ * Retire les doublons entre trackers.
+ *
+ * Deux resultats sont consideres identiques quand le titre nettoye et la taille
+ * (au demi-gigaoctet pres) se ressemblent : plusieurs trackers relayent souvent le
+ * meme envoi. Le resultat garde est celui qui a le plus de sources.
+ */
+fun List<TorrentResult>.withoutDuplicates(): List<TorrentResult> {
+    val groups = LinkedHashMap<String, MutableList<TorrentResult>>()
+    forEach { result -> groups.getOrPut(duplicateKey(result)) { mutableListOf() } += result }
+    return groups.values.map { group ->
+        val best = group.maxWithOrNull(
+            compareBy<TorrentResult> { it.seeders }.thenBy { -it.sizeBytes },
+        ) ?: group.first()
+        best.copy(alsoOn = group.map { it.trackerId }.distinct().size - 1)
+    }
+}
+
+private fun duplicateKey(result: TorrentResult): String {
+    val title = result.title.lowercase()
+        .replace(Regex("[^a-z0-9]+"), " ")
+        .trim()
+    // Taille arrondie a 0,5 Go : deux encodages differents ne fusionnent pas.
+    val bucket = if (result.sizeBytes > 0L) result.sizeBytes / 536_870_912L else 0L
+    return "$title|$bucket"
+}
 
 /** Etat de la Freebox une fois decouverte. */
 data class FreeboxBox(
@@ -334,6 +380,52 @@ data class TrackedDownload(
     val seeders: Int = 0,
 )
 
+/** Fond de l'application : suivi du systeme, clair, sombre ou AMOLED (noir pur). */
+enum class ThemeMode(val id: String, val label: String) {
+    SYSTEM("system", "Système"),
+    LIGHT("light", "Clair"),
+    DARK("dark", "Sombre"),
+    AMOLED("amoled", "AMOLED");
+
+    companion object {
+        fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+/** Barre du bas : pastille flottante (par defaut) ou ancienne barre pleine largeur. */
+enum class BottomBarStyle(val id: String, val label: String) {
+    PILL("pill", "Pastille flottante"),
+    CLASSIC("classic", "Barre classique");
+
+    companion object {
+        fun fromId(id: String?): BottomBarStyle = entries.firstOrNull { it.id == id } ?: PILL
+    }
+}
+
+/** Source de metadonnees (affiche, resume, annee, note) interrogeable par titre. */
+enum class MetadataSource(
+    val id: String,
+    val label: String,
+    val requiresKey: Boolean,
+    val description: String,
+) {
+    TMDB("tmdb", "TMDB", true, "Films et séries : affiches, résumés, notes"),
+    TVMAZE("tvmaze", "TVMaze", false, "Émissions et séries TV, sans clé"),
+    ITUNES("itunes", "iTunes", false, "Films, musique, applications et podcasts, sans clé"),
+    RAWG("rawg", "RAWG.io", true, "Jeux vidéo : jaquettes, notes, dates");
+
+    companion object {
+        fun fromId(id: String?): MetadataSource? = entries.firstOrNull { it.id == id }
+
+        /**
+         * Sources actives par defaut : celles qui ne demandent aucune cle, plus TMDB
+         * (deja facultatif de par sa cle). RAWG reste desactive tant qu'aucune cle n'est
+         * enregistree.
+         */
+        val defaultEnabled: Set<String> = setOf(TMDB.id, TVMAZE.id, ITUNES.id)
+    }
+}
+
 /** Reglages persistants de l'application. */
 data class AppSettings(
     val c411Key: String = "",
@@ -388,6 +480,24 @@ data class AppSettings(
     val tmdbKey: String = "",
     /** Filtres avances appliques a la liste de resultats. */
     val filters: SearchFilters = SearchFilters(),
+    /** Fond : systeme, clair, sombre ou AMOLED. */
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** Barre du bas : pastille flottante ou barre classique. */
+    val bottomBarStyle: BottomBarStyle = BottomBarStyle.PILL,
+    /** Cle rawg.io (jeux video), facultative. */
+    val rawgKey: String = "",
+    /** Sources de metadonnees activees (identifiants de [MetadataSource]). */
+    val enabledMetadata: Set<String> = MetadataSource.defaultEnabled,
+    /** Tracker Archive.org, sans cle API : actif par defaut. */
+    val archiveEnabled: Boolean = true,
+    /** Cle OpenSubtitles.com (facultative) : recherche de sous-titres dans le lecteur. */
+    val openSubtitlesKey: String = "",
+    /** Langues de sous-titres demandees, dans l'ordre de preference. */
+    val subtitleLanguages: String = "fr,en",
+    /** Ne telecharge sur le telephone que sur un reseau non facture (Wi-Fi). */
+    val wifiOnlyDownloads: Boolean = false,
+    /** Ordre d'affichage de la bibliotheque. */
+    val librarySort: LibrarySort = LibrarySort.RECENT,
 ) {
 
     val hasPhoneTarget: Boolean get() = TARGET_PHONE in downloadTargets

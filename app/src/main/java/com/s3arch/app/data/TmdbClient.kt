@@ -25,6 +25,10 @@ data class TmdbInfo(
     @SerialName("release_date") val releaseDate: String? = null,
     @SerialName("first_air_date") val firstAirDate: String? = null,
     @SerialName("vote_average") val voteAverage: Double? = null,
+    /** Affiche deja complete (TVMaze, iTunes, RAWG) : prioritaire sur [posterPath]. */
+    val poster: String? = null,
+    /** Source de la fiche : TMDB, TVMaze, iTunes ou RAWG.io. */
+    val provider: String? = null,
 ) {
     val displayTitle: String get() = title.orEmpty()
 
@@ -38,11 +42,13 @@ data class TmdbInfo(
 
     /** Affiche adaptee a une vignette de liste. */
     val posterUrl: String?
-        get() = posterPath?.takeIf { it.isNotBlank() }?.let { "$IMAGE_ROOT/w342$it" }
+        get() = poster?.takeIf { it.isNotBlank() }
+            ?: posterPath?.takeIf { it.isNotBlank() }?.let { "$IMAGE_ROOT/w342$it" }
 
     /** Affiche en grand, pour la fiche detaillee. */
     val largePosterUrl: String?
-        get() = posterPath?.takeIf { it.isNotBlank() }?.let { "$IMAGE_ROOT/w500$it" }
+        get() = poster?.takeIf { it.isNotBlank() }
+            ?: posterPath?.takeIf { it.isNotBlank() }?.let { "$IMAGE_ROOT/w500$it" }
 
     companion object {
         private const val IMAGE_ROOT = "https://image.tmdb.org/t/p"

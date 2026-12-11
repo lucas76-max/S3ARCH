@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -156,6 +157,19 @@ fun PhoneSetupCard(
                 Spacer(Modifier.size(8.dp))
                 Text(if (folderChosen) "Changer de dossier" else "Choisir un dossier (obligatoire)")
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            TargetSwitch(
+                title = "Wi-Fi uniquement",
+                subtitle = "Télécharge sur le téléphone seulement sur un réseau non facturé",
+                checked = state.settings.wifiOnlyDownloads,
+                icon = Icons.Rounded.Wifi,
+            ) { vm.setWifiOnlyDownloads(!state.settings.wifiOnlyDownloads) }
+            Text(
+                "Sur un réseau facturé (4G/5G), les téléchargements restent bloqués.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             StatusRow(
                 title = "Optimisation de la batterie",

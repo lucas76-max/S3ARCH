@@ -71,7 +71,64 @@ class SettingsRepository(private val context: Context) {
             // valeur par defaut, rien n'est efface.
             tmdbKey = prefs[TMDB_KEY] ?: "",
             filters = SearchFilterCodec.decode(prefs[FILTERS]),
+            themeMode = ThemeMode.fromId(prefs[THEME_MODE]),
+            bottomBarStyle = BottomBarStyle.fromId(prefs[BOTTOM_BAR]),
+            rawgKey = prefs[RAWG_KEY] ?: "",
+            enabledMetadata = prefs[ENABLED_METADATA] ?: MetadataSource.defaultEnabled,
+            archiveEnabled = prefs[ARCHIVE_ENABLED] ?: true,
+            openSubtitlesKey = prefs[OPENSUBTITLES_KEY] ?: "",
+            subtitleLanguages = prefs[SUBTITLE_LANGUAGES] ?: "fr,en",
+            wifiOnlyDownloads = prefs[WIFI_ONLY] ?: false,
+            librarySort = LibrarySort.fromId(prefs[LIBRARY_SORT]),
         )
+    }
+
+    /** Cle rawg.io (jeux video). */
+    suspend fun setRawgKey(value: String) {
+        context.dataStore.edit { it[RAWG_KEY] = value.trim() }
+    }
+
+    /** Active ou coupe une source de metadonnees. */
+    suspend fun toggleMetadata(source: MetadataSource) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[ENABLED_METADATA] ?: MetadataSource.defaultEnabled
+            prefs[ENABLED_METADATA] = if (source.id in current) current - source.id else current + source.id
+        }
+    }
+
+    /** Cle OpenSubtitles.com (recherche de sous-titres). */
+    suspend fun setOpenSubtitlesKey(value: String) {
+        context.dataStore.edit { it[OPENSUBTITLES_KEY] = value.trim() }
+    }
+
+    /** Telechargement sur le telephone uniquement sur un reseau non facture. */
+    suspend fun setWifiOnlyDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[WIFI_ONLY] = enabled }
+    }
+
+    /** Ordre d'affichage de la bibliotheque. */
+    suspend fun setLibrarySort(mode: LibrarySort) {
+        context.dataStore.edit { it[LIBRARY_SORT] = mode.id }
+    }
+
+    /** Langues de sous-titres demandees (`fr,en` par defaut). */
+    suspend fun setSubtitleLanguages(value: String) {
+        context.dataStore.edit { it[SUBTITLE_LANGUAGES] = value.trim().ifBlank { "fr,en" } }
+    }
+
+    /** Active ou coupe le tracker Archive.org (sans cle API). */
+    suspend fun setArchiveEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[ARCHIVE_ENABLED] = enabled }
+    }
+
+    /** Fond choisi dans la page Theme. */
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.dataStore.edit { it[THEME_MODE] = mode.id }
+    }
+
+    /** Barre de navigation : pastille flottante ou barre classique. */
+    suspend fun setBottomBarStyle(style: BottomBarStyle) {
+        context.dataStore.edit { it[BOTTOM_BAR] = style.id }
     }
 
     /** Cle TMDB facultative (affiches et descriptions). */
@@ -110,6 +167,18 @@ class SettingsRepository(private val context: Context) {
             prefs[HIDE_ZERO_SEEDERS] = config.hideZeroSeeders
             prefs[DYNAMIC_COLOR] = config.dynamicColor
             prefs[ACCENT_COLOR] = config.accentColor
+            prefs[THEME_MODE] = ThemeMode.fromId(config.themeMode).id
+            prefs[BOTTOM_BAR] = BottomBarStyle.fromId(config.bottomBarStyle).id
+            prefs[RAWG_KEY] = config.rawgKey.trim()
+            prefs[ENABLED_METADATA] = config.enabledMetadata
+                .filter { MetadataSource.fromId(it) != null }
+                .toSet()
+                .ifEmpty { MetadataSource.defaultEnabled }
+            prefs[ARCHIVE_ENABLED] = config.archiveEnabled
+            if (config.openSubtitlesKey.isNotBlank()) prefs[OPENSUBTITLES_KEY] = config.openSubtitlesKey.trim()
+            prefs[SUBTITLE_LANGUAGES] = config.subtitleLanguages.ifBlank { "fr,en" }
+            prefs[WIFI_ONLY] = config.wifiOnlyDownloads
+            prefs[LIBRARY_SORT] = LibrarySort.fromId(config.librarySort).id
             val targets = config.downloadTargets
                 .filter { it == TARGET_PHONE || it == TARGET_FREEBOX }
                 .toSet()
@@ -359,5 +428,14 @@ class SettingsRepository(private val context: Context) {
         val SEED_AFTER = booleanPreferencesKey("seed_after_download")
         val TMDB_KEY = stringPreferencesKey("tmdb_key")
         val FILTERS = stringPreferencesKey("search_filters")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val BOTTOM_BAR = stringPreferencesKey("bottom_bar_style")
+        val RAWG_KEY = stringPreferencesKey("rawg_key")
+        val ENABLED_METADATA = stringSetPreferencesKey("enabled_metadata")
+        val ARCHIVE_ENABLED = booleanPreferencesKey("archive_enabled")
+        val OPENSUBTITLES_KEY = stringPreferencesKey("opensubtitles_key")
+        val SUBTITLE_LANGUAGES = stringPreferencesKey("subtitle_languages")
+        val WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
+        val LIBRARY_SORT = stringPreferencesKey("library_sort")
     }
 }

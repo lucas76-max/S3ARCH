@@ -1,15 +1,18 @@
 package com.s3arch.app.ui
 
+import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -24,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,24 +41,37 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.s3arch.app.data.BottomBarStyle
 import com.s3arch.app.data.TARGET_FREEBOX
 import com.s3arch.app.data.TARGET_PHONE
+import com.s3arch.app.data.ThemeMode
 import com.s3arch.app.ui.components.DownloadTargetDialog
+import com.s3arch.app.ui.components.FloatingPillBar
 import com.s3arch.app.ui.components.LargeDownloadDialog
 import com.s3arch.app.ui.components.LogoMark
+import com.s3arch.app.ui.components.PillTab
 import com.s3arch.app.ui.components.UpdateBanner
 import com.s3arch.app.ui.components.UpdateDialog
 import com.s3arch.app.ui.components.VpnConsentEffect
 import com.s3arch.app.ui.theme.S3ARCHTheme
-import com.s3arch.app.ui.screens.DownloadsScreen
+import com.s3arch.app.ui.screens.LibraryScreen
 import com.s3arch.app.ui.screens.SearchScreen
 import com.s3arch.app.ui.screens.SettingsScreen
 import com.s3arch.app.ui.screens.SetupScreen
 
 @Composable
-fun AppRoot(vm: S3archViewModel) {
+fun AppRoot(vm: S3archViewModel, incoming: MutableState<Intent?>? = null) {
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    // Lien recu d'une autre application (partage, magnet) ou lecture depuis une
+    // notification : traite une seule fois, puis oublie.
+    LaunchedEffect(incoming?.value) {
+        val intent = incoming?.value ?: return@LaunchedEffect
+        vm.handleIncomingIntent(context, intent)
+        incoming.value = null
+    }
 
     // Bascule LAN <-> VPN a chaque retour au premier plan, et coupe le tunnel quand
     // l'application passe en arriere-plan (le reste du telephone n'est pas ralenti).
@@ -62,7 +79,11 @@ fun AppRoot(vm: S3archViewModel) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> vm.applyNetworkMode()
+                Lifecycle.Event.ON_START -> {
+                    vm.applyNetworkMode()
+                    // Retour au premier plan : les trackers muets sont retentes.
+                    vm.refreshSourceHealth()
+                }
                 Lifecycle.Event.ON_STOP -> vm.onAppBackground()
                 else -> Unit
             }
@@ -85,9 +106,16 @@ fun AppRoot(vm: S3archViewModel) {
         }
     }
 
+    val themeMode = state.settings.themeMode
     S3ARCHTheme(
+        darkTheme = when (themeMode) {
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK, ThemeMode.AMOLED -> true
+            ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        },
         dynamicColor = state.settings.dynamicColor,
         accentColor = state.settings.accentColor,
+        amoled = themeMode == ThemeMode.AMOLED,
     ) {
         VpnConsentEffect(state, vm)
         DownloadTargetDialog(
@@ -121,7 +149,18 @@ private fun MainScaffold(
     snackbarHostState: SnackbarHostState,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
+
+    // Onglet demande de l'exterieur (notification, lien partage).
+    LaunchedEffect(state.requestedTab) {
+        val requested = state.requestedTab ?: return@LaunchedEffect
+        tab = requested
+        vm.consumeRequestedTab()
+    }
+
+    // Page de reglages demandee depuis la recherche (« Ajouter plus de trackers »).
+    var settingsPage by rememberSaveable { mutableStateOf<String?>(null) }
     val activeDownloads = state.tasks.values.count { !it.isDone && !it.isError }
+    val libraryLabel = if (activeDownloads > 0) "Bibliothèque ($activeDownloads)" else "Bibliothèque"
     val context = LocalContext.current
 
     UpdateDialog(
@@ -137,12 +176,27 @@ private fun MainScaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            Column {
+            Column(modifier = Modifier.navigationBarsPadding()) {
                 UpdateBanner(
                     update = state.update,
                     onIgnore = { vm.ignoreUpdate() },
                     onOpen = { vm.openUpdateDetails() },
                 )
+                if (state.settings.bottomBarStyle == BottomBarStyle.PILL) {
+                    FloatingPillBar(
+                        tabs = listOf(
+                            PillTab("Recherche", Icons.Rounded.Search),
+                            PillTab(libraryLabel, Icons.Rounded.VideoLibrary),
+                            PillTab("Réglages", Icons.Rounded.Settings),
+                        ),
+                        selected = tab,
+                        onSelect = {
+                            tab = it
+                            settingsPage = null
+                        },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                } else {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     tonalElevation = 0.dp,
@@ -150,7 +204,10 @@ private fun MainScaffold(
                 ) {
                 NavigationBarItem(
                     selected = tab == 0,
-                    onClick = { tab = 0 },
+                    onClick = {
+                        tab = 0
+                        settingsPage = null
+                    },
                     icon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     label = { Text("Recherche") },
                     colors = NavigationBarItemDefaults.colors(
@@ -161,9 +218,12 @@ private fun MainScaffold(
                 )
                 NavigationBarItem(
                     selected = tab == 1,
-                    onClick = { tab = 1 },
-                    icon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                    label = { Text(if (activeDownloads > 0) "Transferts ($activeDownloads)" else "Transferts") },
+                    onClick = {
+                        tab = 1
+                        settingsPage = null
+                    },
+                    icon = { Icon(Icons.Rounded.VideoLibrary, contentDescription = null) },
+                    label = { Text(libraryLabel) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = MaterialTheme.colorScheme.primary,
                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -172,7 +232,10 @@ private fun MainScaffold(
                 )
                 NavigationBarItem(
                     selected = tab == 2,
-                    onClick = { tab = 2 },
+                    onClick = {
+                        tab = 2
+                        settingsPage = null
+                    },
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                     label = { Text("Réglages") },
                     colors = NavigationBarItemDefaults.colors(
@@ -182,14 +245,22 @@ private fun MainScaffold(
                     ),
                 )
                 }
+                }
             }
         },
     ) { padding ->
         Box(modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
             when (tab) {
-                0 -> SearchScreen(state, vm)
-                1 -> DownloadsScreen(state, vm)
-                else -> SettingsScreen(state, vm)
+                0 -> SearchScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenTrackerSettings = {
+                        settingsPage = "sources"
+                        tab = 2
+                    },
+                )
+                1 -> LibraryScreen(state, vm)
+                else -> SettingsScreen(state, vm, requestedPage = settingsPage)
             }
         }
     }

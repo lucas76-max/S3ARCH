@@ -1,14 +1,20 @@
 package com.s3arch.app.ui.player
 
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,28 +23,45 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,19 +69,35 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.s3arch.app.data.PositionStore
+import com.s3arch.app.data.SubtitleClient
+import com.s3arch.app.data.SubtitleFiles
 import com.s3arch.app.ui.theme.S3ARCHTheme
 import com.s3arch.app.util.AppLog
 import com.s3arch.app.util.VlcLauncher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Lecteur video integre (Media3 / ExoPlayer).
@@ -67,6 +106,10 @@ import com.s3arch.app.util.VlcLauncher
  * le proxy ajoute l'authentification Freebox et sert le fichier en 127.0.0.1. L'interet
  * est de ne plus dependre du comportement opaque de VLC : chaque echec devient un code
  * lisible dans l'application et dans les journaux.
+ *
+ * Options de lecture : choix de la piste audio, sous-titres (internes au fichier,
+ * fichiers voisins du telechargement, fichier choisi sur l'appareil ou OpenSubtitles),
+ * chapitres du MKV, image dans l'image, et reprise a la position quittee.
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : ComponentActivity() {
@@ -74,45 +117,150 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_URL = "s3arch.url"
         private const val EXTRA_TITLE = "s3arch.title"
+        private const val EXTRA_PLAY_ID = "s3arch.playId"
+        private const val EXTRA_QUERY = "s3arch.query"
+        private const val EXTRA_SUBS = "s3arch.subs"
+        private const val EXTRA_SUB_LABELS = "s3arch.subLabels"
+        private const val EXTRA_OS_KEY = "s3arch.osKey"
+        private const val EXTRA_LANGS = "s3arch.langs"
 
-        fun start(context: Context, url: String, title: String) {
+        fun start(
+            context: Context,
+            url: String,
+            title: String,
+            playId: String = "",
+            query: String = title,
+            subtitles: List<Pair<String, String>> = emptyList(),
+            openSubtitlesKey: String = "",
+            subtitleLanguages: String = "fr,en",
+        ) {
             context.startActivity(
                 Intent(context, PlayerActivity::class.java).apply {
                     putExtra(EXTRA_URL, url)
                     putExtra(EXTRA_TITLE, title)
+                    putExtra(EXTRA_PLAY_ID, playId)
+                    putExtra(EXTRA_QUERY, query)
+                    putExtra(EXTRA_OS_KEY, openSubtitlesKey)
+                    putExtra(EXTRA_LANGS, subtitleLanguages)
+                    putStringArrayListExtra(EXTRA_SUBS, ArrayList(subtitles.map { it.second }))
+                    putStringArrayListExtra(
+                        EXTRA_SUB_LABELS,
+                        ArrayList(subtitles.map { it.first }),
+                    )
                 },
             )
         }
     }
+
+    /** Vrai pendant l'image dans l'image : l'interface du lecteur doit disparaitre. */
+    private var pip by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val url = intent.getStringExtra(EXTRA_URL).orEmpty()
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        val playId = intent.getStringExtra(EXTRA_PLAY_ID).orEmpty()
+        val query = intent.getStringExtra(EXTRA_QUERY).orEmpty().ifBlank { title }
+        val osKey = intent.getStringExtra(EXTRA_OS_KEY).orEmpty()
+        val languages = intent.getStringExtra(EXTRA_LANGS).orEmpty().ifBlank { "fr,en" }
+        val uris = intent.getStringArrayListExtra(EXTRA_SUBS).orEmpty()
+        val labels = intent.getStringArrayListExtra(EXTRA_SUB_LABELS).orEmpty()
+        val sidecars = uris.mapIndexed { index, uri -> labels.getOrElse(index) { "Sous-titre" } to uri }
         AppLog.info("Lecture", "Lecteur integre : $title")
+
         setContent {
             S3ARCHTheme(dynamicColor = true) {
-                PlayerScreen(url = url, title = title, onClose = { finish() })
+                PlayerScreen(
+                    url = url,
+                    title = title,
+                    playId = playId,
+                    query = query,
+                    sidecars = sidecars,
+                    openSubtitlesKey = osKey,
+                    languages = languages,
+                    pip = pip,
+                    onPip = ::enterPip,
+                    onClose = { finish() },
+                )
             }
         }
     }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pip = isInPictureInPictureMode
+    }
+
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .build()
+        runCatching { enterPictureInPictureMode(params) }
+            .onFailure { AppLog.warn("Lecture", "Image dans l'image indisponible : ${it.message}") }
+    }
 }
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlayerScreen(url: String, title: String, onClose: () -> Unit) {
+private fun PlayerScreen(
+    url: String,
+    title: String,
+    playId: String,
+    query: String,
+    sidecars: List<Pair<String, String>>,
+    openSubtitlesKey: String,
+    languages: String,
+    pip: Boolean,
+    onPip: () -> Unit,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("Ouverture du flux…") }
+    // Plein ecran : les barres systeme disparaissent, la barre de titre aussi.
+    var fullscreen by remember { mutableStateOf(false) }
+    var sheetOpen by remember { mutableStateOf(false) }
+    var tracksVersion by remember { mutableIntStateOf(0) }
+    var externalSubtitle by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var subtitleDisabled by remember { mutableStateOf(false) }
+
+    val positionStore = remember { PositionStore(context) }
+    val startPosition = remember(playId) { positionStore.get(playId)?.positionMs ?: 0L }
 
     val exoPlayer = remember(attempt) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(url))
+            setMediaItem(buildItem(url, null))
+            seekTo(startPosition)
             prepare()
             playWhenReady = true
         }
+    }
+
+    fun savePosition() {
+        if (playId.isBlank()) return
+        runCatching {
+            positionStore.save(playId, exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+        }
+    }
+
+    /** Recharge le media avec (ou sans) un sous-titre externe, sans perdre la position. */
+    fun attachSubtitle(uri: String?, label: String?) {
+        val position = exoPlayer.currentPosition
+        val wasPlaying = exoPlayer.playWhenReady
+        externalSubtitle = uri?.let { (label ?: "Sous-titre") to it }
+        subtitleDisabled = false
+        exoPlayer.setMediaItem(buildItem(url, uri, label), position)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = wasPlaying
+        tracksVersion++
     }
 
     DisposableEffect(exoPlayer) {
@@ -125,6 +273,9 @@ private fun PlayerScreen(url: String, title: String, onClose: () -> Unit) {
                     else -> "Ouverture du flux…"
                 }
                 if (playbackState == Player.STATE_READY) errorMessage = null
+                if (playbackState == Player.STATE_ENDED && playId.isNotBlank()) {
+                    positionStore.clear(playId)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -132,9 +283,22 @@ private fun PlayerScreen(url: String, title: String, onClose: () -> Unit) {
                 errorMessage = message
                 AppLog.error("Lecture", "Lecteur intégré : $message")
             }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                tracksVersion++
+            }
         }
         exoPlayer.addListener(listener)
+        // Position enregistree toutes les 4 s : une coupure brutale ne perd que ca.
+        val ticker = scope.launch {
+            while (isActive) {
+                savePosition()
+                delay(4_000)
+            }
+        }
         onDispose {
+            ticker.cancel()
+            savePosition()
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -147,7 +311,32 @@ private fun PlayerScreen(url: String, title: String, onClose: () -> Unit) {
         onDispose { view.keepScreenOn = false }
     }
 
-    BackHandler { onClose() }
+    // Immersion totale : un glissement depuis le bord fait reapparaitre les barres.
+    val activity = context as? android.app.Activity
+    DisposableEffect(fullscreen) {
+        val window = activity?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            if (fullscreen) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            // En quittant le lecteur, les barres du telephone reviennent toujours.
+            if (fullscreen && window != null) {
+                WindowCompat.getInsetsController(window, view)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    BackHandler {
+        if (sheetOpen) sheetOpen = false else onClose()
+    }
 
     Box(
         modifier = Modifier
@@ -164,36 +353,85 @@ private fun PlayerScreen(url: String, title: String, onClose: () -> Unit) {
                     setBackgroundColor(android.graphics.Color.BLACK)
                 }
             },
+            update = { it.player = exoPlayer },
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent),
-                    ),
-                )
-                .statusBarsPadding()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    status,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.7f),
-                )
-            }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
+        // En image dans l'image, seules les images systeme comptent : pas de barre.
+        if (!pip) {
+            if (!fullscreen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent),
+                            ),
+                        )
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.7f),
+                        )
+                    }
+                    IconButton(onClick = { sheetOpen = true }) {
+                        Icon(
+                            Icons.Rounded.Subtitles,
+                            contentDescription = "Sous-titres et pistes",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = onPip) {
+                        Icon(
+                            Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "Image dans l'image",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = { fullscreen = true }) {
+                        Icon(
+                            Icons.Rounded.Fullscreen,
+                            contentDescription = "Lire en plein écran",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(8.dp),
+                ) {
+                    IconButton(onClick = { sheetOpen = true }) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = "Sous-titres et pistes",
+                            tint = Color.White.copy(alpha = 0.8f),
+                        )
+                    }
+                    IconButton(onClick = { fullscreen = false }) {
+                        Icon(
+                            Icons.Rounded.FullscreenExit,
+                            contentDescription = "Quitter le plein écran",
+                            tint = Color.White.copy(alpha = 0.8f),
+                        )
+                    }
+                }
             }
         }
 
@@ -264,6 +502,328 @@ private fun PlayerScreen(url: String, title: String, onClose: () -> Unit) {
             }
         }
     }
+
+    if (sheetOpen) {
+        val chapters = remember(url) {
+            val path = if (url.startsWith("file://")) runCatching { Uri.parse(url).path }.getOrNull() else null
+            MkvChapters.read(path)
+        }
+        // tracksVersion force la relecture des pistes quand le media change.
+        val audioGroups = remember(tracksVersion) {
+            exoPlayer.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        }
+        val textGroups = remember(tracksVersion) {
+            exoPlayer.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val subtitleClient = remember {
+            SubtitleClient(File(context.cacheDir, "subtitles"), { openSubtitlesKey })
+        }
+        var onlineResults by remember { mutableStateOf<List<SubtitleClient.Subtitle>?>(null) }
+        var onlineBusy by remember { mutableStateOf(false) }
+        var onlineError by remember { mutableStateOf<String?>(null) }
+
+        ModalBottomSheet(
+            onDismissRequest = { sheetOpen = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Text(
+                    "Pistes et sous-titres",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                // ---- piste audio
+                if (audioGroups.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    SectionTitle("Piste audio")
+                    audioGroups.forEachIndexed { index, group ->
+                        val format = group.mediaTrackGroup.getFormat(0)
+                        val label = format.label
+                            ?: format.language?.uppercase()
+                            ?: "Piste ${index + 1}"
+                        ChoiceRow(
+                            label = label,
+                            detail = listOfNotNull(format.language, format.codecs).joinToString(" · ")
+                                .ifBlank { null },
+                            selected = group.isTrackSelected(0),
+                            onClick = {
+                                exoPlayer.trackSelectionParameters = exoPlayer
+                                    .trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(group.mediaTrackGroup, 0),
+                                    )
+                                    .build()
+                                tracksVersion++
+                            },
+                        )
+                    }
+                }
+
+                // ---- sous-titres
+                Spacer(Modifier.height(14.dp))
+                SectionTitle("Sous-titres")
+                ChoiceRow(
+                    label = "Aucun",
+                    detail = null,
+                    selected = subtitleDisabled && externalSubtitle == null,
+                    onClick = {
+                        subtitleDisabled = true
+                        exoPlayer.trackSelectionParameters = exoPlayer
+                            .trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                        if (externalSubtitle != null) attachSubtitle(null, null)
+                        sheetOpen = false
+                    },
+                )
+                textGroups.forEachIndexed { index, group ->
+                    val format = group.mediaTrackGroup.getFormat(0)
+                    val label = format.label ?: format.language?.uppercase() ?: "Piste ${index + 1}"
+                    ChoiceRow(
+                        label = label,
+                        detail = "Dans le fichier",
+                        selected = externalSubtitle == null && group.isTrackSelected(0),
+                        onClick = {
+                            subtitleDisabled = false
+                            exoPlayer.trackSelectionParameters = exoPlayer
+                                .trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(
+                                    TrackSelectionOverride(group.mediaTrackGroup, 0),
+                                )
+                                .build()
+                            if (externalSubtitle != null) attachSubtitle(null, null)
+                            tracksVersion++
+                            sheetOpen = false
+                        },
+                    )
+                }
+                sidecars.forEach { (name, uri) ->
+                    ChoiceRow(
+                        label = name,
+                        detail = "Fichier du téléchargement",
+                        selected = externalSubtitle?.second == uri,
+                        onClick = {
+                            attachSubtitle(uri, name)
+                            sheetOpen = false
+                        },
+                    )
+                }
+                externalSubtitle?.takeIf { subtitle -> sidecars.none { it.second == subtitle.second } }
+                    ?.let { (name, _) ->
+                        ChoiceRow(
+                            label = name,
+                            detail = "Sous-titre chargé",
+                            selected = true,
+                            onClick = { sheetOpen = false },
+                        )
+                    }
+
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+                        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                    ) { uri ->
+                        if (uri != null) {
+                            // Le selecteur ne donne qu'un acces temporaire : on copie dans
+                            // le cache pour que le lecteur puisse le relire a tout moment.
+                            scope.launch {
+                                val copy = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val name = uri.lastPathSegment?.substringAfterLast('/')
+                                            ?: "sous-titre.srt"
+                                        val target = File(
+                                            File(context.cacheDir, "subtitles"),
+                                            name,
+                                        )
+                                        target.parentFile?.mkdirs()
+                                        context.contentResolver.openInputStream(uri)?.use { input ->
+                                            target.outputStream().use { output -> input.copyTo(output) }
+                                        }
+                                        target
+                                    }.getOrNull()
+                                }
+                                if (copy != null) attachSubtitle(Uri.fromFile(copy).toString(), copy.name)
+                                else AppLog.warn("Sous-titres", "Fichier choisi illisible")
+                            }
+                        }
+                    }
+                    TextButton(onClick = { picker.launch(arrayOf("*/*")) }) {
+                        Text("Choisir un fichier…")
+                    }
+                    if (onlineResults == null) {
+                        TextButton(
+                            enabled = !onlineBusy,
+                            onClick = {
+                                onlineBusy = true
+                                onlineError = null
+                                scope.launch {
+                                    val results = withContext(Dispatchers.IO) {
+                                        subtitleClient.search(query, languages)
+                                    }
+                                    onlineBusy = false
+                                    if (subtitleClient.keyRequired) {
+                                        onlineError = "Ajoutez une clé OpenSubtitles dans Réglages → Sources"
+                                    } else if (results.isEmpty()) {
+                                        onlineError = "Aucun sous-titre trouvé pour « $query »"
+                                    }
+                                    onlineResults = results
+                                }
+                            },
+                        ) {
+                            Text("Chercher sur OpenSubtitles")
+                        }
+                    }
+                }
+                if (onlineBusy) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(10.dp))
+                        Text("Recherche…", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                onlineError?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                onlineResults?.forEach { subtitle ->
+                    ChoiceRow(
+                        label = "${subtitle.languageLabel} · ${subtitle.release ?: query}",
+                        detail = "${subtitle.downloads} téléchargement(s)",
+                        selected = false,
+                        onClick = {
+                            onlineBusy = true
+                            scope.launch {
+                                val file = withContext(Dispatchers.IO) {
+                                    subtitleClient.download(subtitle, query)
+                                }
+                                onlineBusy = false
+                                if (file != null) {
+                                    attachSubtitle(Uri.fromFile(file).toString(), file.name)
+                                    sheetOpen = false
+                                } else {
+                                    onlineError = "Téléchargement impossible (quota OpenSubtitles ?)"
+                                }
+                            }
+                        },
+                    )
+                }
+
+                // ---- chapitres
+                if (chapters.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    SectionTitle("Chapitres")
+                    chapters.forEach { chapter ->
+                        ChoiceRow(
+                            label = chapter.title,
+                            detail = formatTime(chapter.startMs),
+                            selected = false,
+                            onClick = {
+                                exoPlayer.seekTo(chapter.startMs)
+                                sheetOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun ChoiceRow(
+    label: String,
+    detail: String?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (selected) {
+            Icon(
+                Icons.Rounded.Check,
+                contentDescription = "Sélectionné",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+}
+
+private fun formatTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val seconds = total % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+    else "%d:%02d".format(minutes, seconds)
+}
+
+/** Construit le media, avec un sous-titre externe optionnel. */
+@OptIn(UnstableApi::class)
+private fun buildItem(url: String, subtitleUri: String?, subtitleName: String? = null): MediaItem {
+    val builder = MediaItem.Builder().setUri(url)
+    if (subtitleUri != null) {
+        builder.setSubtitleConfigurations(
+            listOf(
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUri))
+                    .setMimeType(SubtitleFiles.mimeTypeOf(subtitleName ?: subtitleUri))
+                    .setLanguage(SubtitleFiles.languageOf(subtitleName ?: "") ?: "fr")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build(),
+            ),
+        )
+    }
+    return builder.build()
 }
 
 /** Traduit une erreur ExoPlayer en message exploitable (et journalisable). */

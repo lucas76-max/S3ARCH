@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
@@ -94,14 +95,21 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun SearchScreen(state: UiState, vm: S3archViewModel) {
+fun SearchScreen(
+    state: UiState,
+    vm: S3archViewModel,
+    onOpenTrackerSettings: () -> Unit = {},
+) {
     var query by rememberSaveable { mutableStateOf(state.query) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
     var detail by remember { mutableStateOf<TorrentResult?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // Seuls les trackers actives ET configures restent visibles ; les autres se
+    // rejoignent depuis le bouton « Ajouter plus de trackers ».
     val sources = state.settings.sources()
+        .filter { it.isConfigured && it.id in state.settings.enabledTrackers }
 
     // Filtre facultatif par type de contenu (ensemble vide = tout afficher), puis tri choisi.
     val activeTypes = state.settings.enabledTypes
@@ -131,12 +139,24 @@ fun SearchScreen(state: UiState, vm: S3archViewModel) {
         }
     }
 
-    // Affiches TMDB : 20 resultats a la fois, au fil du defilement.
-    LaunchedEffect(state.settings.tmdbKey, visible.size, listState.firstVisibleItemIndex) {
-        if (state.settings.tmdbKey.isNotBlank() && visible.isNotEmpty()) {
-            val upTo = (listState.firstVisibleItemIndex + 6).coerceIn(1, visible.size)
-            vm.requestTmdb(visible.take(upTo))
+    // Metadonnees : 50 fiches au maximum par appel, uniquement pour la categorie
+    // couverte par la source correspondante. Des que le defilement depasse les 40
+    // premiers resultats, on elargit la fenetre de 50.
+    var metadataWindow by remember(visible.size) { mutableStateOf(minOf(50, visible.size)) }
+    LaunchedEffect(visible.size, listState.firstVisibleItemIndex) {
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (visible.isNotEmpty() && lastVisible >= metadataWindow - 10 && metadataWindow < visible.size) {
+            metadataWindow = minOf(metadataWindow + 50, visible.size)
         }
+    }
+    LaunchedEffect(
+        metadataWindow,
+        visible.size,
+        state.settings.enabledMetadata,
+        state.settings.tmdbKey,
+        state.settings.rawgKey,
+    ) {
+        if (visible.isNotEmpty()) vm.requestMetadata(visible.take(metadataWindow))
     }
 
     if (filtersOpen) {
@@ -248,6 +268,14 @@ fun SearchScreen(state: UiState, vm: S3archViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // Archive.org en premier : le tracker sans cle doit se voir sans
+                        // devoir faire defiler la rangee.
+                        SourceChip(
+                            label = "Archive.org",
+                            selected = state.settings.archiveEnabled,
+                            configured = true,
+                            onClick = { vm.toggleArchive() },
+                        )
                         sources.forEach { source ->
                             val configured = source.isConfigured
                             val selected = source.id in state.settings.enabledTrackers
@@ -263,6 +291,30 @@ fun SearchScreen(state: UiState, vm: S3archViewModel) {
                                     }
                                 },
                             )
+                        }
+                        // Derniere puce : mene directement aux reglages des trackers.
+                        Surface(
+                            onClick = onOpenTrackerSettings,
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    "Ajouter plus de trackers",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
 
@@ -642,6 +694,13 @@ private fun ResultCard(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                 ) {
                     Pill(text = result.trackerLabel, tint = MaterialTheme.colorScheme.secondary)
+                    if (result.alsoOn > 0) {
+                        // Meme release vue sur d'autres trackers : les doublons sont retires.
+                        Pill(
+                            text = "+${result.alsoOn}",
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
                     if (result.mediaType != MediaType.OTHER) {
                         Pill(
                             text = result.mediaType.label,
@@ -815,6 +874,9 @@ private fun ResultDetailsDialog(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                             ) {
                                 Pill(result.trackerLabel, tint = MaterialTheme.colorScheme.secondary)
+                                if (result.alsoOn > 0) {
+                                    Pill("aussi sur ${result.alsoOn} tracker(s)", tint = MaterialTheme.colorScheme.secondary)
+                                }
                                 Pill(
                                     formatBytes(result.sizeBytes),
                                     tint = MaterialTheme.colorScheme.primary,
