@@ -45,6 +45,27 @@ import javax.crypto.spec.SecretKeySpec
  *  5. POST /api/vX/login/session/                -> session_token (HMAC-SHA1 du challenge)
  *  6. X-Fbx-App-Auth: <session_token> sur tous les appels authentifies
  */
+/**
+ * Entree d'un dossier de la Freebox : dossier ou fichier.
+ *
+ * `isMedia` reprend les extensions reconnues par [FreeboxFile] : les autres fichiers
+ * (`.nfo`, `.srt`, images) restent affiches mais ne sont pas proposes a la lecture.
+ */
+data class FreeboxEntry(
+    val name: String,
+    val path: String,
+    val size: Long,
+    val isDir: Boolean,
+    val mimeType: String = "",
+) {
+    val isMedia: Boolean
+        get() = !isDir && (
+            mimeType.startsWith("video/") ||
+                mimeType.startsWith("audio/") ||
+                name.substringAfterLast('.', "").lowercase() in FreeboxFile.MEDIA_EXTENSIONS
+            )
+}
+
 class FreeboxApi {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
@@ -480,6 +501,39 @@ class FreeboxApi {
         val element = runCatching { authCall("/downloads/$id/files", "GET", null) }.getOrNull()
             ?: return@withContext emptyList()
         (element as? JsonArray)?.mapNotNull { it.asFileOrNull() } ?: emptyList()
+    }
+
+    /**
+     * Contenu d'un dossier du disque de la Freebox (`GET /fs/ls/{chemin base64}`).
+     *
+     * Lecture seule : sert au parcours facultatif des dossiers. Les chemins renvoyes
+     * sont rattaches au dossier demande quand la box ne donne qu'un nom relatif.
+     */
+    suspend fun listDir(path: String): List<FreeboxEntry> = withContext(Dispatchers.IO) {
+        ensureSession()
+        val folder = path.trimEnd('/').ifBlank { "/" }
+        val encoded = b64(folder.ifBlank { "/" })
+        val element = authCall("/fs/ls/$encoded", "GET", null)
+        (element as? JsonArray)?.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val type = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val declared = obj["path"]?.jsonPrimitive?.contentOrNull
+            FreeboxEntry(
+                name = name,
+                path = freeboxPath(parentOf(folder), name, decodePath(declared)),
+                size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L,
+                isDir = type == "dir",
+                mimeType = obj["mimetype"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+        }.orEmpty()
+    }
+
+    /** Dossier parent d'un chemin absolu (`/Disque dur/Films` → `/Disque dur`). */
+    private fun parentOf(path: String): String {
+        val clean = path.trimEnd('/')
+        if (clean.count { it == '/' } <= 1) return "/"
+        return clean.substringBeforeLast('/').ifBlank { "/" }
     }
 
     /** Supprime une tache ; `erase` efface aussi les fichiers telecharges. */

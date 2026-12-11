@@ -32,11 +32,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LeakAdd
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Upload
@@ -65,6 +67,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +110,7 @@ fun SearchScreen(
     var detail by remember { mutableStateOf<TorrentResult?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     // Seuls les trackers actives ET configures restent visibles ; les autres se
     // rejoignent depuis le bouton « Ajouter plus de trackers ».
     val sources = state.settings.sources()
@@ -179,6 +184,13 @@ fun SearchScreen(
                 vm.download(result)
                 detail = null
             },
+            onCopyMagnet = {
+                val link = result.magnet
+                if (!link.isNullOrBlank()) {
+                    clipboard.setText(AnnotatedString(link))
+                    vm.message("Lien magnet copié")
+                }
+            },
             onDismiss = { detail = null },
         )
     }
@@ -237,6 +249,54 @@ fun SearchScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { vm.search(query) }),
                     )
+
+                    // Historique : un appui relance la recherche sans rien retaper.
+                    if (query.isBlank() && !state.searching && state.settings.searchHistory.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Récent",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            state.settings.searchHistory.forEach { term ->
+                                Surface(
+                                    onClick = {
+                                        query = term
+                                        vm.setQuery(term)
+                                        vm.search(term)
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Text(
+                                        term,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { vm.clearSearchHistory() },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                Text(
+                                    "Effacer",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
 
                     AnimatedVisibility(visible = state.searching) {
                         Column {
@@ -305,6 +365,7 @@ fun SearchScreen(
                             ) {
                                 Icon(
                                     Icons.Rounded.Add,
+                                    // Decorative : le texte « Ajouter plus de trackers » suit.
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
                                     tint = MaterialTheme.colorScheme.primary,
@@ -693,6 +754,14 @@ private fun ResultCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                 ) {
+                    if (result.bestPick) {
+                        // Meilleur essaim pour ce titre : la ligne a choisir en premier.
+                        Pill(
+                            text = "Meilleure version",
+                            tint = MaterialTheme.colorScheme.primary,
+                            icon = Icons.Rounded.Star,
+                        )
+                    }
                     Pill(text = result.trackerLabel, tint = MaterialTheme.colorScheme.secondary)
                     if (result.alsoOn > 0) {
                         // Meme release vue sur d'autres trackers : les doublons sont retires.
@@ -759,6 +828,7 @@ private fun ResultDetailsDialog(
     info: TmdbInfo?,
     pending: Boolean,
     onDownload: () -> Unit,
+    onCopyMagnet: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(
@@ -873,6 +943,13 @@ private fun ResultDetailsDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                             ) {
+                                if (result.bestPick) {
+                                    Pill(
+                                        "Meilleure version",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        icon = Icons.Rounded.Star,
+                                    )
+                                }
                                 Pill(result.trackerLabel, tint = MaterialTheme.colorScheme.secondary)
                                 if (result.alsoOn > 0) {
                                     Pill("aussi sur ${result.alsoOn} tracker(s)", tint = MaterialTheme.colorScheme.secondary)
@@ -922,6 +999,16 @@ private fun ResultDetailsDialog(
                 ) {
                     androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Fermer") }
                     Spacer(Modifier.weight(1f))
+                    if (!result.magnet.isNullOrBlank()) {
+                        // Icone seule : la rangee reste tenable sur un petit ecran.
+                        IconButton(onClick = onCopyMagnet) {
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = "Copier le lien magnet",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                     androidx.compose.material3.Button(
                         onClick = onDownload,
                         enabled = !pending,

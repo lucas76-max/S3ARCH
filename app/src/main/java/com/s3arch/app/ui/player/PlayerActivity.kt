@@ -36,8 +36,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Refresh
@@ -45,6 +48,8 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,22 +61,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -87,6 +99,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.s3arch.app.data.PositionStore
+import com.s3arch.app.data.SettingsRepository
 import com.s3arch.app.data.SubtitleClient
 import com.s3arch.app.data.SubtitleFiles
 import com.s3arch.app.ui.theme.S3ARCHTheme
@@ -94,6 +107,7 @@ import com.s3arch.app.util.AppLog
 import com.s3arch.app.util.VlcLauncher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -232,6 +246,20 @@ private fun PlayerScreen(
     var externalSubtitle by remember { mutableStateOf<Pair<String, String>?>(null) }
     var subtitleDisabled by remember { mutableStateOf(false) }
 
+    // Reglages de lecture memorises (vitesse, saut, taille du texte).
+    val settingsRepo = remember { SettingsRepository(context) }
+    var playerSpeed by remember { mutableFloatStateOf(1f) }
+    var seekSeconds by remember { mutableIntStateOf(10) }
+    var fontScale by remember { mutableFloatStateOf(1f) }
+    var savedAudioLang by remember { mutableStateOf("") }
+    var savedSubtitleLang by remember { mutableStateOf("") }
+    var restoredTracks by remember { mutableStateOf(false) }
+    // Les reglages arrivent apres le premier `onTracksChanged` : on attend leur lecture.
+    var settingsLoaded by remember { mutableStateOf(false) }
+    var seekMenu by remember { mutableStateOf(false) }
+    // Ecran verrouille : la barre disparait, seuls les appuis sur le cadenas comptent.
+    var locked by remember { mutableStateOf(false) }
+
     val positionStore = remember { PositionStore(context) }
     val startPosition = remember(playId) { positionStore.get(playId)?.positionMs ?: 0L }
 
@@ -242,6 +270,70 @@ private fun PlayerScreen(
             prepare()
             playWhenReady = true
         }
+    }
+
+    LaunchedEffect(Unit) {
+        val saved = runCatching { settingsRepo.settings.first() }.getOrNull() ?: return@LaunchedEffect
+        playerSpeed = saved.playerSpeed
+        seekSeconds = saved.playerSeekSeconds
+        fontScale = saved.playerFontScale
+        savedAudioLang = saved.playerAudioLang
+        savedSubtitleLang = saved.playerSubtitleLang
+        settingsLoaded = true
+        exoPlayer.setPlaybackSpeed(playerSpeed)
+    }
+
+    // Une nouvelle instance du lecteur (apres « Réessayer ») reprend la meme vitesse.
+    LaunchedEffect(exoPlayer) {
+        runCatching { exoPlayer.setPlaybackSpeed(playerSpeed) }
+    }
+
+    /** Applique la piste audio et le sous-titre choisis la derniere fois. */
+    fun restoreRememberedTracks(tracks: Tracks) {
+        if (restoredTracks || !settingsLoaded) return
+        if (tracks.groups.isEmpty()) return
+        var changed = false
+        if (savedAudioLang.isNotBlank()) {
+            val group = tracks.groups.firstOrNull { group ->
+                group.type == C.TRACK_TYPE_AUDIO &&
+                    group.mediaTrackGroup.length > 0 &&
+                    group.mediaTrackGroup.getFormat(0).language.equals(savedAudioLang, ignoreCase = true)
+            }
+            if (group != null) {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                    .build()
+                changed = true
+            }
+        }
+        if (savedSubtitleLang.isNotBlank()) {
+            val group = tracks.groups.firstOrNull { group ->
+                group.type == C.TRACK_TYPE_TEXT &&
+                    group.mediaTrackGroup.length > 0 &&
+                    group.mediaTrackGroup.getFormat(0).language.equals(savedSubtitleLang, ignoreCase = true)
+            }
+            if (group != null) {
+                subtitleDisabled = false
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                    .build()
+                changed = true
+            }
+        }
+        if (changed) {
+            tracksVersion++
+            AppLog.info("Lecture", "Pistes mémorisées appliquées (audio=$savedAudioLang, sous-titres=$savedSubtitleLang)")
+        }
+        restoredTracks = true
+    }
+
+    // Les pistes sont souvent connues avant la lecture des reglages : on reessaie ensuite.
+    LaunchedEffect(settingsLoaded) {
+        if (settingsLoaded) runCatching { restoreRememberedTracks(exoPlayer.currentTracks) }
     }
 
     fun savePosition() {
@@ -286,6 +378,7 @@ private fun PlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 tracksVersion++
+                restoreRememberedTracks(tracks)
             }
         }
         exoPlayer.addListener(listener)
@@ -335,7 +428,11 @@ private fun PlayerScreen(
     }
 
     BackHandler {
-        if (sheetOpen) sheetOpen = false else onClose()
+        when {
+            locked -> locked = false
+            sheetOpen -> sheetOpen = false
+            else -> onClose()
+        }
     }
 
     Box(
@@ -353,12 +450,32 @@ private fun PlayerScreen(
                     setBackgroundColor(android.graphics.Color.BLACK)
                 }
             },
-            update = { it.player = exoPlayer },
+            update = { view ->
+                view.player = exoPlayer
+                // Ecran verrouille : la barre de controles ne recoit plus les appuis.
+                view.useController = !locked
+            },
         )
 
         // En image dans l'image, seules les images systeme comptent : pas de barre.
         if (!pip) {
-            if (!fullscreen) {
+            if (locked) {
+                // Ecran verrouille : un seul bouton reste actif, pour deverrouiller.
+                IconButton(
+                    onClick = { locked = false },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .padding(4.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Lock,
+                        contentDescription = "Déverrouiller l'écran",
+                        tint = Color.White,
+                    )
+                }
+            } else if (!fullscreen) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -384,6 +501,11 @@ private fun PlayerScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.7f),
                         )
+                    }
+                    SpeedControl(speed = playerSpeed) { value ->
+                        playerSpeed = value
+                        exoPlayer.setPlaybackSpeed(value)
+                        scope.launch { settingsRepo.setPlayerSpeed(value) }
                     }
                     IconButton(onClick = { sheetOpen = true }) {
                         Icon(
@@ -417,6 +539,11 @@ private fun PlayerScreen(
                         .statusBarsPadding()
                         .padding(8.dp),
                 ) {
+                    SpeedControl(speed = playerSpeed) { value ->
+                        playerSpeed = value
+                        exoPlayer.setPlaybackSpeed(value)
+                        scope.launch { settingsRepo.setPlayerSpeed(value) }
+                    }
                     IconButton(onClick = { sheetOpen = true }) {
                         Icon(
                             Icons.Rounded.Tune,
@@ -527,6 +654,7 @@ private fun PlayerScreen(
             onDismissRequest = { sheetOpen = false },
             sheetState = sheetState,
         ) {
+            CompositionLocalProvider(LocalPlayerFontScale provides fontScale) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -540,6 +668,85 @@ private fun PlayerScreen(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+
+                // ---- reglages de lecture (saut, vitesse, taille du texte, verrou)
+                Spacer(Modifier.height(10.dp))
+                SectionTitle("Lecture")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = {
+                        exoPlayer.seekTo((exoPlayer.currentPosition - seekSeconds * 1000L).coerceAtLeast(0L))
+                    }) {
+                        Icon(
+                            Icons.Rounded.FastRewind,
+                            contentDescription = "Reculer de $seekSeconds secondes",
+                        )
+                    }
+                    Text("−${seekSeconds} s", style = MaterialTheme.typography.labelMedium)
+                    IconButton(onClick = {
+                        exoPlayer.seekTo(exoPlayer.currentPosition + seekSeconds * 1000L)
+                    }) {
+                        Icon(
+                            Icons.Rounded.FastForward,
+                            contentDescription = "Avancer de $seekSeconds secondes",
+                        )
+                    }
+                    Box {
+                        TextButton(onClick = { seekMenu = true }) {
+                            Text("Pas : ${seekSeconds} s")
+                        }
+                        DropdownMenu(expanded = seekMenu, onDismissRequest = { seekMenu = false }) {
+                            listOf(5, 10, 15, 30, 60).forEach { value ->
+                                DropdownMenuItem(
+                                    text = { Text("$value s") },
+                                    onClick = {
+                                        seekMenu = false
+                                        seekSeconds = value
+                                        scope.launch { settingsRepo.setPlayerSeekSeconds(value) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Taille du texte", style = MaterialTheme.typography.labelMedium)
+                    TextButton(
+                        enabled = fontScale > 0.81f,
+                        onClick = {
+                            fontScale = (fontScale - 0.1f).coerceAtLeast(0.8f)
+                            scope.launch { settingsRepo.setPlayerFontScale(fontScale) }
+                        },
+                    ) {
+                        Text("A−", fontSize = (20 * fontScale).sp)
+                    }
+                    TextButton(
+                        enabled = fontScale < 1.59f,
+                        onClick = {
+                            fontScale = (fontScale + 0.1f).coerceAtMost(1.6f)
+                            scope.launch { settingsRepo.setPlayerFontScale(fontScale) }
+                        },
+                    ) {
+                        Text("A+", fontSize = (20 * fontScale).sp)
+                    }
+                    TextButton(onClick = {
+                        locked = true
+                        sheetOpen = false
+                    }) {
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Verrouiller")
+                    }
+                }
 
                 // ---- piste audio
                 if (audioGroups.isNotEmpty()) {
@@ -564,6 +771,10 @@ private fun PlayerScreen(
                                         TrackSelectionOverride(group.mediaTrackGroup, 0),
                                     )
                                     .build()
+                                // La piste audio choisie est retenue pour la prochaine lecture.
+                                format.language?.let { lang ->
+                                    scope.launch { settingsRepo.setPlayerAudioLang(lang) }
+                                }
                                 tracksVersion++
                             },
                         )
@@ -585,6 +796,8 @@ private fun PlayerScreen(
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                             .build()
                         if (externalSubtitle != null) attachSubtitle(null, null)
+                        // « Aucun » est retenu aussi : plus de sous-titre impose au prochain lancement.
+                        scope.launch { settingsRepo.setPlayerSubtitleLang("") }
                         sheetOpen = false
                     },
                 )
@@ -606,6 +819,9 @@ private fun PlayerScreen(
                                 )
                                 .build()
                             if (externalSubtitle != null) attachSubtitle(null, null)
+                            format.language?.let { lang ->
+                                scope.launch { settingsRepo.setPlayerSubtitleLang(lang) }
+                            }
                             tracksVersion++
                             sheetOpen = false
                         },
@@ -742,6 +958,61 @@ private fun PlayerScreen(
                     }
                 }
             }
+            }
+        }
+    }
+}
+
+/** Facteur de taille choisi pour le texte de la feuille des pistes. */
+private val LocalPlayerFontScale = staticCompositionLocalOf { 1f }
+
+/** Vitesses proposees dans le menu du lecteur. */
+private val PLAYER_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+private fun formatSpeed(value: Float): String =
+    if (value == value.toInt().toFloat()) "${value.toInt()}×" else "$value×"
+
+/** Applique le facteur de taille a un style de texte. */
+@Composable
+private fun scaledStyle(style: TextStyle, scale: Float): TextStyle {
+    if (scale == 1f) return style
+    val size = style.fontSize
+    val line = style.lineHeight
+    return style.copy(
+        fontSize = if (size.isSpecified) size * scale else size,
+        lineHeight = if (line.isSpecified) line * scale else line,
+    )
+}
+
+/** Bouton de vitesse avec son menu (« 1× », « 1.25× »…). */
+@Composable
+private fun SpeedControl(speed: Float, onPick: (Float) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(
+                formatSpeed(speed),
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            PLAYER_SPEEDS.forEach { value ->
+                DropdownMenuItem(
+                    text = { Text(formatSpeed(value)) },
+                    onClick = {
+                        open = false
+                        onPick(value)
+                    },
+                    leadingIcon = {
+                        if (value == speed) {
+                            Icon(Icons.Rounded.Check, contentDescription = null)
+                        } else {
+                            Spacer(Modifier.size(18.dp))
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -750,7 +1021,7 @@ private fun PlayerScreen(
 private fun SectionTitle(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelMedium,
+        style = scaledStyle(MaterialTheme.typography.labelMedium, LocalPlayerFontScale.current),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 4.dp),
     )
@@ -773,14 +1044,14 @@ private fun ChoiceRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = scaledStyle(MaterialTheme.typography.bodyMedium, LocalPlayerFontScale.current),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (detail != null) {
                 Text(
                     detail,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = scaledStyle(MaterialTheme.typography.labelSmall, LocalPlayerFontScale.current),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

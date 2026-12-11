@@ -46,6 +46,16 @@ data class S3archConfig(
     val vpnConfig: String = "",
     val vpnLogin: String = "",
     val freeboxLanIp: String = "",
+    /** Canal de mise a jour. */
+    val updateChannel: String = UpdateChannel.STABLE.id,
+    val nightOnlyDownloads: Boolean = false,
+    val batteryLimit: Int = 0,
+    val resumeOnWifi: Boolean = true,
+    val freeboxBrowseEnabled: Boolean = false,
+    /** Positions de lecture, indexees par media (`ph:<id>`, `fb:<id>`), en millisecondes. */
+    val positions: Map<String, Long> = emptyMap(),
+    /** Transferts suivis par l'application (bibliotheque Freebox). */
+    val trackedDownloads: List<TrackedDownload> = emptyList(),
 ) {
     companion object {
         const val SCHEMA = 1
@@ -61,7 +71,11 @@ object ConfigExport {
     }
 
     /** Construit le fichier a partir des reglages courants. */
-    fun from(settings: AppSettings): S3archConfig = S3archConfig(
+    fun from(
+        settings: AppSettings,
+        positions: Map<String, Long> = emptyMap(),
+        tracked: List<TrackedDownload> = emptyList(),
+    ): S3archConfig = S3archConfig(
         trackerKeys = Tracker.entries.associate { it.id to settings.keyFor(it) },
         trackerUrls = Tracker.entries.associate { it.id to settings.urlFor(it) },
         enabledTrackers = settings.enabledTrackers,
@@ -93,10 +107,23 @@ object ConfigExport {
         vpnConfig = settings.vpnConfig,
         vpnLogin = settings.vpnLogin,
         freeboxLanIp = settings.freeboxLanIp,
+        updateChannel = settings.updateChannel.id,
+        nightOnlyDownloads = settings.nightOnlyDownloads,
+        batteryLimit = settings.batteryLimit,
+        resumeOnWifi = settings.resumeOnWifi,
+        freeboxBrowseEnabled = settings.freeboxBrowseEnabled,
+        positions = positions,
+        trackedDownloads = tracked,
     )
 
-    fun encode(settings: AppSettings): String =
-        json.encodeToString(S3archConfig.serializer(), from(settings))
+    fun encode(
+        settings: AppSettings,
+        positions: Map<String, Long> = emptyMap(),
+        tracked: List<TrackedDownload> = emptyList(),
+    ): String = json.encodeToString(
+        S3archConfig.serializer(),
+        from(settings, positions, tracked),
+    )
 
     /** Lit un fichier exporte ; `null` si le contenu n'est pas une configuration S3ARCH. */
     fun decode(text: String): S3archConfig? {

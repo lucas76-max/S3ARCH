@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.io.File
@@ -58,39 +59,58 @@ class UpdateRepository(private val context: Context) {
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    /** Derniere release stable plus recente que [currentVersion], sinon `null`. */
-    suspend fun latest(currentVersion: String): AppUpdate? = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(LATEST_RELEASE)
-            .header("Accept", "application/vnd.github+json")
-            .get()
-            .build()
-        val payload = runCatching {
-            Network.http.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    AppLog.warn("Update", "GitHub a repondu HTTP ${response.code}")
-                    return@withContext null
+    /**
+     * Release plus recente que [currentVersion], sinon `null`.
+     *
+     * Avec [includeBeta], les pre-releases sont acceptees : l'utilisateur qui suit le
+     * canal beta recoit la derniere beta. Sinon, seule une version stable est proposee.
+     */
+    suspend fun latest(currentVersion: String, includeBeta: Boolean = false): AppUpdate? =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url(if (includeBeta) ALL_RELEASES else LATEST_RELEASE)
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+            val payload = runCatching {
+                Network.http.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        AppLog.warn("Update", "GitHub a repondu HTTP ${response.code}")
+                        return@withContext null
+                    }
+                    body
                 }
-                body
+            }.getOrElse { error ->
+                AppLog.warn("Update", "Verification impossible : ${error.message}")
+                return@withContext null
             }
-        }.getOrElse { error ->
-            AppLog.warn("Update", "Verification impossible : ${error.message}")
-            return@withContext null
+
+            val candidates = runCatching {
+                if (includeBeta) {
+                    json.decodeFromString(ListSerializer(GithubRelease.serializer()), payload)
+                } else {
+                    listOf(json.decodeFromString(GithubRelease.serializer(), payload))
+                }
+            }.getOrElse { error ->
+                AppLog.warn("Update", "Release GitHub illisible : ${error.message}")
+                return@withContext null
+            }
+
+            val release = candidates
+                .filter { !it.draft && (includeBeta || !it.prerelease) }
+                .maxByOrNull { compareVersions(it.tag.trim().removePrefix("v"), "0") }
+                ?: return@withContext null
+
+            buildUpdate(release, currentVersion) ?: return@withContext null
         }
 
-        val release = runCatching {
-            json.decodeFromString(GithubRelease.serializer(), payload)
-        }.getOrElse { error ->
-            AppLog.warn("Update", "Release GitHub illisible : ${error.message}")
-            return@withContext null
-        }
-        if (release.draft || release.prerelease) return@withContext null
-
+    /** Transforme une release GitHub en mise a jour, si elle est plus recente. */
+    private fun buildUpdate(release: GithubRelease, currentVersion: String): AppUpdate? {
         val version = release.tag.trim().removePrefix("v").removePrefix("V")
         if (version.isBlank() || compareVersions(version, currentVersion) <= 0) {
             AppLog.info("Update", "A jour (version en ligne : ${version.ifBlank { "inconnue" }})")
-            return@withContext null
+            return null
         }
 
         val apk = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
@@ -98,7 +118,7 @@ class UpdateRepository(private val context: Context) {
             "Update",
             "Version $version disponible" + if (apk == null) " (aucun APK joint)" else " (${apk.name})",
         )
-        AppUpdate(
+        return AppUpdate(
             version = version,
             name = release.name.ifBlank { "S3ARCH $version" },
             notes = release.body.trim(),
@@ -161,6 +181,7 @@ class UpdateRepository(private val context: Context) {
         const val GITHUB_URL = "https://github.com/$REPO"
         const val RELEASES_PAGE = "$GITHUB_URL/releases"
         private const val LATEST_RELEASE = "https://api.github.com/repos/$REPO/releases/latest"
+        private const val ALL_RELEASES = "https://api.github.com/repos/$REPO/releases?per_page=20"
 
         /**
          * Compare deux versions numeriques (« 1.10.0 » > « 1.9.1 »).

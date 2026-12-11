@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
@@ -18,6 +20,7 @@ import com.s3arch.app.data.ConfigExport
 import com.s3arch.app.data.Episode
 import com.s3arch.app.data.PositionStore
 import com.s3arch.app.data.FreeboxApi
+import com.s3arch.app.data.FreeboxEntry
 import com.s3arch.app.data.FreeboxException
 import com.s3arch.app.data.KeyImport
 import com.s3arch.app.data.LibrarySort
@@ -201,6 +204,9 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     /** Horodatage du dernier ping des trackers. */
     @Volatile private var lastHealthProbe = 0L
 
+    /** Ecoute du reseau, pour reprendre les transferts au retour du Wi-Fi. */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     init {
         viewModelScope.launch {
             repo.settings.collect { settings ->
@@ -230,6 +236,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             // Ping des trackers au demarrage : une source muette n'est plus attendue
             // pendant les recherches.
             probeSources(settings.enabledSources(), settings.archiveEnabled)
+            watchNetwork()
         }
         viewModelScope.launch {
             engine.downloads.collect { items ->
@@ -369,7 +376,11 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ configuration
 
-    fun exportConfig(): String = ConfigExport.encode(_state.value.settings)
+    fun exportConfig(): String = ConfigExport.encode(
+        settings = _state.value.settings,
+        positions = runCatching { positions.all() }.getOrDefault(emptyMap()),
+        tracked = _state.value.tracked,
+    )
 
     /** Import d'un fichier `S3ARCH_config.json` : seules les sections presentes s'appliquent. */
     fun importConfig(text: String) {
@@ -380,7 +391,12 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             repo.applyConfig(config)
+            // Positions de lecture et bibliotheque Freebox : meme fichier, memes regles.
+            runCatching { positions.importAll(config.positions) }
+            config.trackedDownloads.forEach { tracked -> repo.addDownload(tracked) }
             engine.setSeeding(_state.value.settings.seedAfterDownload)
+            updateChecked = false
+            checkForUpdates()
             message("Configuration importée")
         }
     }
@@ -564,6 +580,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Nouvelle recherche : les fiches precedentes ne correspondent plus.
             metadataAsked.clear()
+            repo.pushSearchQuery(term)
             _state.update {
                 it.copy(
                     searching = true,
@@ -602,8 +619,19 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
                 jobs.awaitAll()
             }
 
-            val results = outcomes.flatMap { (_, result) -> result.getOrDefault(emptyList()) }
+            val deduped = outcomes.flatMap { (_, result) -> result.getOrDefault(emptyList()) }
                 .withoutDuplicates()
+            // Meilleure version par titre : le plus d'essaim, puis la plus grosse taille.
+            val bestKeys = deduped
+                .groupBy { MediaTitle.normalize(it.title).lowercase() }
+                .values
+                .mapNotNull { group ->
+                    group.maxByOrNull { it.seeders * 1_000_000_000L + it.sizeBytes }
+                        ?.let { "${it.trackerId}:${it.id}" }
+                }
+                .toSet()
+            val results = deduped
+                .map { it.copy(bestPick = "${it.trackerId}:${it.id}" in bestKeys) }
                 .sortedWith(
                     compareBy(
                         { if (it.sizeBytes > 0) 0 else 1 },
@@ -878,6 +906,59 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             openSubtitlesKey = settings.openSubtitlesKey,
             subtitleLanguages = settings.subtitleLanguages,
         )
+    }
+
+    /**
+     * Parcours des dossiers de la Freebox (fonction facultative).
+     *
+     * Renvoie le contenu d'un dossier du disque de la box : dossiers en premier,
+     * fichiers medias seulement. Aucune ecriture, uniquement des lectures.
+     */
+    suspend fun freeboxDir(path: String): Result<List<FreeboxEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureFreebox()
+            freebox.listDir(path)
+        }
+    }
+
+    /** Lit un fichier present sur la Freebox, via le proxy local. */
+    fun playFreeboxFile(context: Context, entry: FreeboxEntry) {
+        viewModelScope.launch {
+            try {
+                ensureFreebox()
+                val target = withContext(Dispatchers.IO) {
+                    val encoded = Base64.encodeToString(
+                        entry.path.toByteArray(Charsets.UTF_8),
+                        Base64.NO_WRAP,
+                    )
+                    val source = VlcProxyServer.StreamSource(
+                        encodedPath = encoded,
+                        name = entry.name,
+                        size = entry.size,
+                        shareUrl = null,
+                    )
+                    val port = proxy.start { stream, range -> freebox.openMediaBlocking(stream, range) }
+                    val localPath = proxy.publish(source)
+                    runCatching { proxy.probe(port, localPath) }.onFailure { error ->
+                        AppLog.warn("Lecture", "Proxy local en échec : ${error.message}")
+                    }
+                    PlayTarget(proxy.urlFor(port, localPath), entry.name, shared = false)
+                }
+                val settings = _state.value.settings
+                PlayerActivity.start(
+                    context = context,
+                    url = target.url,
+                    title = target.title,
+                    playId = "fbp:${entry.path}",
+                    query = prettyTitle(entry.name),
+                    openSubtitlesKey = settings.openSubtitlesKey,
+                    subtitleLanguages = settings.subtitleLanguages,
+                )
+            } catch (e: Exception) {
+                AppLog.throwable("Lecture", "Fichier Freebox illisible", e)
+                message(e.message?.takeIf { it.isNotBlank() } ?: "Lecture impossible")
+            }
+        }
     }
 
     /** Lit le media dans VLC (le lecteur integre est le choix par defaut). */
@@ -1371,7 +1452,8 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         if (updateChecked) return
         updateChecked = true
         viewModelScope.launch {
-            val found = updates.latest(BuildConfig.VERSION_NAME) ?: return@launch
+            val includeBeta = _state.value.settings.updateChannel == com.s3arch.app.data.UpdateChannel.BETA
+            val found = updates.latest(BuildConfig.VERSION_NAME, includeBeta = includeBeta) ?: return@launch
             if (found.version == _state.value.settings.ignoredUpdateVersion) {
                 AppLog.info("Update", "Version ${found.version} ignorée par l'utilisateur")
                 return@launch
@@ -1679,13 +1761,33 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Un reseau facture (donnees mobiles) est refuse quand « Wi-Fi uniquement » est actif.
+     * Verifie les regles de prudence avant un transfert du telephone.
      *
-     * Un reseau inconnu n'est pas bloque : hors ligne, l'utilisateur doit garder la
-     * possibilite de lancer un transfert qui demarrera plus tard.
+     * Trois regles facultatives : la nuit seulement, un seuil de batterie, et le
+     * Wi-Fi uniquement. Un reseau inconnu n'est jamais bloque : hors ligne, l'utilisateur
+     * doit garder la possibilite de lancer un transfert qui demarrera plus tard.
      */
     private fun networkAllowsDownload(): Boolean {
-        if (!_state.value.settings.wifiOnlyDownloads) return true
+        val settings = _state.value.settings
+        if (settings.nightOnlyDownloads) {
+            val hour = java.time.LocalTime.now().hour
+            if (hour < 7 || hour >= 23) {
+                // Heure autorisee.
+            } else {
+                message("Téléchargements limités à la nuit (23 h – 7 h)")
+                return false
+            }
+        }
+        if (settings.batteryLimit > 0) {
+            val battery = getApplication<Application>()
+                .getSystemService(BatteryManager::class.java)
+                ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            if (battery in 0 until settings.batteryLimit) {
+                message("Batterie à $battery % : sous la limite de ${settings.batteryLimit} %")
+                return false
+            }
+        }
+        if (!settings.wifiOnlyDownloads) return true
         val manager = getApplication<Application>()
             .getSystemService(ConnectivityManager::class.java) ?: return true
         val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return true
@@ -1695,6 +1797,83 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         return true
+    }
+
+    /** Canal de mise a jour : stable seulement, ou beta comprise. */
+    fun setUpdateChannel(channel: com.s3arch.app.data.UpdateChannel) {
+        viewModelScope.launch {
+            repo.setUpdateChannel(channel)
+            updateChecked = false
+            _state.update { it.copy(update = null, updateDialogOpen = false) }
+            checkForUpdates()
+            message("Mises à jour : ${channel.label}")
+        }
+    }
+
+    /** Transferts du telephone limites a la nuit. */
+    fun setNightOnlyDownloads(enabled: Boolean) {
+        viewModelScope.launch { repo.setNightOnlyDownloads(enabled) }
+    }
+
+    /** Seuil de batterie sous lequel aucun transfert ne demarre (0 = aucune limite). */
+    fun setBatteryLimit(percent: Int) {
+        viewModelScope.launch { repo.setBatteryLimit(percent) }
+    }
+
+    /** Reprise automatique quand le Wi-Fi revient. */
+    fun setResumeOnWifi(enabled: Boolean) {
+        viewModelScope.launch { repo.setResumeOnWifi(enabled) }
+    }
+
+    /** Verrouillage de l'application : le code n'est stocke que sous forme d'empreinte. */
+    fun setAppLock(pin: String) {
+        val clean = pin.filter { it.isDigit() }
+        if (clean.length < 4) {
+            message("Le code doit contenir au moins 4 chiffres")
+            return
+        }
+        viewModelScope.launch {
+            repo.setAppLockPin(hashPin(clean))
+            message("Verrouillage activé")
+        }
+    }
+
+    fun removeAppLock() {
+        viewModelScope.launch {
+            repo.setAppLockPin("")
+            message("Verrouillage retiré")
+        }
+    }
+
+    /** Empreinte SHA-256 du code : le code en clair n'est jamais ecrit sur le disque. */
+    private fun hashPin(pin: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return digest.digest(pin.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    /** Parcourir les dossiers de la Freebox (fonction facultative). */
+    fun setFreeboxBrowseEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setFreeboxBrowseEnabled(enabled)
+            message(if (enabled) "Parcours des dossiers Freebox activé" else "Parcours des dossiers Freebox masqué")
+        }
+    }
+
+    fun pushSearchHistory(query: String) {
+        viewModelScope.launch { repo.pushSearchQuery(query) }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch { repo.clearSearchHistory() }
+    }
+
+    /** Relance le ping de toutes les sources, a la demande. */
+    fun pingSourcesNow() {
+        lastHealthProbe = 0L
+        val settings = _state.value.settings
+        probeSources(settings.enabledSources(), settings.archiveEnabled)
+        message("Test des trackers lancé")
     }
 
     /** Met en pause tous les transferts du telephone. */
@@ -1806,6 +1985,47 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
                 Intent.createChooser(send, "Envoyer le journal").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }.onFailure { message("Aucune application pour envoyer le journal") }
+    }
+
+    /**
+     * Surveille le reseau : au retour du Wi-Fi, les transferts en pause repartent.
+     *
+     * Sans cela, un transfert bloque en 4G (reglage « Wi-Fi uniquement ») attendait
+     * une action manuelle alors que le Wi-Fi etait revenu.
+     */
+    private fun watchNetwork() {
+        if (networkCallback != null) return
+        val manager = getApplication<Application>()
+            .getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val settings = _state.value.settings
+                if (!settings.wifiOnlyDownloads || !settings.resumeOnWifi) return
+                val caps = manager.getNetworkCapabilities(network) ?: return
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return
+                val paused = engine.downloads.value.filter {
+                    !it.isDone && it.state == PhoneDownload.STATE_PAUSED
+                }
+                if (paused.isEmpty()) return
+                AppLog.info("Téléphone", "Wi-Fi revenu : reprise de ${paused.size} téléchargement(s)")
+                paused.forEach { engine.resume(it.id) }
+                PhoneDownloadsService.start(getApplication())
+            }
+        }
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
+        networkCallback = callback
+    }
+
+    override fun onCleared() {
+        networkCallback?.let { callback ->
+            runCatching {
+                getApplication<Application>()
+                    .getSystemService(ConnectivityManager::class.java)
+                    ?.unregisterNetworkCallback(callback)
+            }
+        }
+        networkCallback = null
+        super.onCleared()
     }
 
     fun message(text: String) {

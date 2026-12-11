@@ -181,6 +181,16 @@ enum class SortMode(val id: String, val label: String) {
     }
 }
 
+/** Canal de mise a jour : versions stables seulement, ou beta comprises. */
+enum class UpdateChannel(val id: String, val label: String) {
+    STABLE("stable", "Stable"),
+    BETA("beta", "Beta (pré-release)");
+
+    companion object {
+        fun fromId(id: String?): UpdateChannel = entries.firstOrNull { it.id == id } ?: STABLE
+    }
+}
+
 /** Ordre d'affichage de la bibliotheque (telephone et Freebox). */
 enum class LibrarySort(val id: String, val label: String) {
     RECENT("recent", "Plus récents"),
@@ -247,6 +257,8 @@ data class TorrentResult(
      * avec le meilleur essaim et le nombre de trackers qui la proposent.
      */
     val alsoOn: Int = 0,
+    /** Meilleure version proposee pour ce titre (meilleur essaim et taille raisonnable). */
+    val bestPick: Boolean = false,
 )
 
 /**
@@ -498,6 +510,30 @@ data class AppSettings(
     val wifiOnlyDownloads: Boolean = false,
     /** Ordre d'affichage de la bibliotheque. */
     val librarySort: LibrarySort = LibrarySort.RECENT,
+    /** Canal de mise a jour : stable seulement, ou beta comprise. */
+    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    /** N'autorise les transferts du telephone qu'entre 23 h et 7 h. */
+    val nightOnlyDownloads: Boolean = false,
+    /** Sous ce niveau de batterie (%), aucun transfert ne demarre. 0 = pas de limite. */
+    val batteryLimit: Int = 0,
+    /** Reprend les transferts en pause des que le Wi-Fi revient. */
+    val resumeOnWifi: Boolean = true,
+    /** Code de verrouillage (empreinte SHA-256). Vide = pas de verrou. */
+    val appLockPin: String = "",
+    /** Parcourir les dossiers de la Freebox (facultatif). */
+    val freeboxBrowseEnabled: Boolean = false,
+    /** Derniers termes de recherche, du plus recent au plus ancien. */
+    val searchHistory: List<String> = emptyList(),
+    /** Vitesse de lecture memorisee. */
+    val playerSpeed: Float = 1f,
+    /** Saut avant / arriere du lecteur, en secondes. */
+    val playerSeekSeconds: Int = 10,
+    /** Taille du texte dans le lecteur (1 = normal). */
+    val playerFontScale: Float = 1f,
+    /** Langue audio choisie la derniere fois. */
+    val playerAudioLang: String = "",
+    /** Langue de sous-titres choisie la derniere fois. */
+    val playerSubtitleLang: String = "",
 ) {
 
     val hasPhoneTarget: Boolean get() = TARGET_PHONE in downloadTargets

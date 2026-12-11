@@ -62,6 +62,24 @@ class PositionStore(context: Context) {
         persist()
     }
 
+    /** Toutes les positions gardees, pour la sauvegarde de configuration. */
+    fun all(): Map<String, Long> =
+        cache.entries.associate { (id, position) -> id to position.positionMs }
+
+    /** Restaure des positions importees (une duree inconnue vaut 0). */
+    fun importAll(positions: Map<String, Long>) {
+        if (positions.isEmpty()) return
+        positions.forEach { (id, positionMs) ->
+            if (id.isBlank() || positionMs <= 0L) return@forEach
+            cache[id] = Position(
+                positionMs = positionMs,
+                durationMs = 0L,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+        persist()
+    }
+
     fun clear(id: String) {
         if (id.isBlank()) return
         if (cache.remove(id) != null) persist()

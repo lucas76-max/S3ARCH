@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -55,6 +57,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -144,6 +147,7 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
     var sortMenuOpen by remember { mutableStateOf(false) }
     var phoneDetail by remember { mutableStateOf<PhoneDownload?>(null) }
     var freeboxDetail by remember { mutableStateOf<TrackedDownload?>(null) }
+    var browseOpen by remember { mutableStateOf(false) }
     // Selection multiple : un appui long sur une carte entre en selection, puis un
     // appui simple ajoute ou retire. Le bouton de la barre supprime d'un coup.
     var selection by remember { mutableStateOf(emptySet<String>()) }
@@ -152,6 +156,35 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
     fun toggle(key: String) {
         selection = if (key in selection) selection - key else selection + key
     }
+    // Medias commences et non termines, du plus recemment lu au plus ancien.
+    // La boutique de positions ne renvoie deja que les positions utiles.
+    val resumeItems = buildList {
+        state.phoneDownloads.forEach { download ->
+            val position = vm.positionOf("ph:" + download.id) ?: return@forEach
+            add(
+                ResumeItem(
+                    key = "ph:" + download.id,
+                    title = download.name,
+                    positionMs = position.positionMs,
+                    fraction = position.fraction,
+                    updatedAt = position.updatedAt,
+                ),
+            )
+        }
+        state.tracked.forEach { download ->
+            val position = vm.positionOf("fb:" + download.taskId) ?: return@forEach
+            add(
+                ResumeItem(
+                    key = "fb:" + download.taskId,
+                    title = download.title,
+                    positionMs = position.positionMs,
+                    fraction = position.fraction,
+                    updatedAt = position.updatedAt,
+                ),
+            )
+        }
+    }.sortedByDescending { it.updatedAt }.take(6)
+
     val torrentPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -192,6 +225,14 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                         Icon(Icons.Rounded.Close, contentDescription = "Annuler la sélection")
                     }
                 } else {
+                    if (state.settings.freeboxBrowseEnabled) {
+                        IconButton(onClick = { browseOpen = true }) {
+                            Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = "Parcourir les dossiers de la Freebox",
+                            )
+                        }
+                    }
                     val phoneRunning = state.phoneDownloads.any { it.isActive }
                     val phonePaused = state.phoneDownloads.any { it.state == PhoneDownload.STATE_PAUSED }
                     if (phoneRunning) {
@@ -279,6 +320,24 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (resumeItems.isNotEmpty() && !selectionMode) {
+                    item(key = "resume-row") {
+                        ResumeSection(
+                            items = resumeItems,
+                            onPlay = { item ->
+                                if (item.key.startsWith("ph:")) {
+                                    state.phoneDownloads
+                                        .firstOrNull { "ph:" + it.id == item.key }
+                                        ?.let { vm.playPhoneDownload(context, it) }
+                                } else {
+                                    state.tracked
+                                        .firstOrNull { "fb:" + it.taskId == item.key }
+                                        ?.let { vm.playInApp(context, it) }
+                                }
+                            },
+                        )
+                    }
+                }
                 if (state.phoneDownloads.isNotEmpty()) {
                     item(key = "phone-header") {
                         SectionLabel(
@@ -336,6 +395,14 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                 }
             }
         }
+    }
+
+    if (browseOpen) {
+        FreeboxBrowseScreen(
+            state = state,
+            vm = vm,
+            onClose = { browseOpen = false },
+        )
     }
 
     // ---------------------------------------------------------------- fiches detail
@@ -670,6 +737,69 @@ private fun SeasonLabel(title: String, count: Int) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** Media commence, affiche dans la rangee « Continuer a regarder ». */
+private data class ResumeItem(
+    val key: String,
+    val title: String,
+    val positionMs: Long,
+    val fraction: Float,
+    val updatedAt: Long,
+)
+
+/** Rangee horizontale des lectures en cours : un appui reprend au bon endroit. */
+@Composable
+private fun ResumeSection(items: List<ResumeItem>, onPlay: (ResumeItem) -> Unit) {
+    Column {
+        SectionLabel("Continuer à regarder", "Reprendre là où vous vous êtes arrêté")
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(items = items, key = { it.key }) { item ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .width(210.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onPlay(item) },
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.PlayCircleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Reprendre à ${formatClock(item.positionMs)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { item.fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50)),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

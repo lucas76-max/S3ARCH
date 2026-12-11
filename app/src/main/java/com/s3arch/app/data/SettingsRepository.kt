@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -80,6 +82,18 @@ class SettingsRepository(private val context: Context) {
             subtitleLanguages = prefs[SUBTITLE_LANGUAGES] ?: "fr,en",
             wifiOnlyDownloads = prefs[WIFI_ONLY] ?: false,
             librarySort = LibrarySort.fromId(prefs[LIBRARY_SORT]),
+            updateChannel = UpdateChannel.fromId(prefs[UPDATE_CHANNEL]),
+            nightOnlyDownloads = prefs[NIGHT_ONLY] ?: false,
+            batteryLimit = prefs[BATTERY_LIMIT] ?: 0,
+            resumeOnWifi = prefs[RESUME_WIFI] ?: true,
+            appLockPin = prefs[APP_LOCK] ?: "",
+            freeboxBrowseEnabled = prefs[FB_BROWSE] ?: false,
+            searchHistory = decodeHistory(prefs[SEARCH_HISTORY]),
+            playerSpeed = prefs[PLAYER_SPEED] ?: 1f,
+            playerSeekSeconds = prefs[PLAYER_SEEK] ?: 10,
+            playerFontScale = prefs[PLAYER_FONT] ?: 1f,
+            playerAudioLang = prefs[PLAYER_AUDIO] ?: "",
+            playerSubtitleLang = prefs[PLAYER_SUB] ?: "",
         )
     }
 
@@ -100,6 +114,75 @@ class SettingsRepository(private val context: Context) {
     suspend fun setOpenSubtitlesKey(value: String) {
         context.dataStore.edit { it[OPENSUBTITLES_KEY] = value.trim() }
     }
+
+    /** Canal de mise a jour : stable seulement, ou beta comprise. */
+    suspend fun setUpdateChannel(channel: UpdateChannel) {
+        context.dataStore.edit { it[UPDATE_CHANNEL] = channel.id }
+    }
+
+    /** Transferts du telephone limites a la nuit (23 h - 7 h). */
+    suspend fun setNightOnlyDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[NIGHT_ONLY] = enabled }
+    }
+
+    /** Seuil de batterie sous lequel aucun transfert ne demarre (0 = aucune limite). */
+    suspend fun setBatteryLimit(percent: Int) {
+        context.dataStore.edit { it[BATTERY_LIMIT] = percent.coerceIn(0, 100) }
+    }
+
+    /** Reprise automatique des transferts quand le Wi-Fi revient. */
+    suspend fun setResumeOnWifi(enabled: Boolean) {
+        context.dataStore.edit { it[RESUME_WIFI] = enabled }
+    }
+
+    /** Code de verrouillage (empreinte SHA-256, jamais le code en clair). */
+    suspend fun setAppLockPin(hash: String) {
+        context.dataStore.edit { it[APP_LOCK] = hash.trim() }
+    }
+
+    /** Parcourir les dossiers de la Freebox (facultatif). */
+    suspend fun setFreeboxBrowseEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[FB_BROWSE] = enabled }
+    }
+
+    /** Ajoute un terme a l'historique de recherche (max 8, sans doublon). */
+    suspend fun pushSearchQuery(query: String) {
+        val term = query.trim()
+        if (term.length < 2) return
+        context.dataStore.edit { prefs ->
+            val current = decodeHistory(prefs[SEARCH_HISTORY])
+            val updated = (listOf(term) + current.filterNot { it.equals(term, ignoreCase = true) }).take(8)
+            prefs[SEARCH_HISTORY] = updated.joinToString("\n")
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        context.dataStore.edit { it[SEARCH_HISTORY] = "" }
+    }
+
+    /** Reglages du lecteur : vitesse, saut, taille du texte et pistes retenues. */
+    suspend fun setPlayerSpeed(speed: Float) {
+        context.dataStore.edit { it[PLAYER_SPEED] = speed.coerceIn(0.25f, 3f) }
+    }
+
+    suspend fun setPlayerSeekSeconds(seconds: Int) {
+        context.dataStore.edit { it[PLAYER_SEEK] = seconds.coerceIn(5, 60) }
+    }
+
+    suspend fun setPlayerFontScale(scale: Float) {
+        context.dataStore.edit { it[PLAYER_FONT] = scale.coerceIn(0.8f, 1.6f) }
+    }
+
+    suspend fun setPlayerAudioLang(lang: String) {
+        context.dataStore.edit { it[PLAYER_AUDIO] = lang.trim() }
+    }
+
+    suspend fun setPlayerSubtitleLang(lang: String) {
+        context.dataStore.edit { it[PLAYER_SUB] = lang.trim() }
+    }
+
+    private fun decodeHistory(raw: String?): List<String> =
+        raw.orEmpty().split('\n').map { it.trim() }.filter { it.isNotBlank() }.take(8)
 
     /** Telechargement sur le telephone uniquement sur un reseau non facture. */
     suspend fun setWifiOnlyDownloads(enabled: Boolean) {
@@ -179,6 +262,11 @@ class SettingsRepository(private val context: Context) {
             prefs[SUBTITLE_LANGUAGES] = config.subtitleLanguages.ifBlank { "fr,en" }
             prefs[WIFI_ONLY] = config.wifiOnlyDownloads
             prefs[LIBRARY_SORT] = LibrarySort.fromId(config.librarySort).id
+            prefs[UPDATE_CHANNEL] = UpdateChannel.fromId(config.updateChannel).id
+            prefs[NIGHT_ONLY] = config.nightOnlyDownloads
+            prefs[BATTERY_LIMIT] = config.batteryLimit.coerceIn(0, 100)
+            prefs[RESUME_WIFI] = config.resumeOnWifi
+            prefs[FB_BROWSE] = config.freeboxBrowseEnabled
             val targets = config.downloadTargets
                 .filter { it == TARGET_PHONE || it == TARGET_FREEBOX }
                 .toSet()
@@ -437,5 +525,17 @@ class SettingsRepository(private val context: Context) {
         val SUBTITLE_LANGUAGES = stringPreferencesKey("subtitle_languages")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
         val LIBRARY_SORT = stringPreferencesKey("library_sort")
+        val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
+        val NIGHT_ONLY = booleanPreferencesKey("night_only_downloads")
+        val BATTERY_LIMIT = intPreferencesKey("battery_limit")
+        val RESUME_WIFI = booleanPreferencesKey("resume_on_wifi")
+        val APP_LOCK = stringPreferencesKey("app_lock_pin")
+        val FB_BROWSE = booleanPreferencesKey("freebox_browse_enabled")
+        val SEARCH_HISTORY = stringPreferencesKey("search_history")
+        val PLAYER_SPEED = floatPreferencesKey("player_speed")
+        val PLAYER_SEEK = intPreferencesKey("player_seek_seconds")
+        val PLAYER_FONT = floatPreferencesKey("player_font_scale")
+        val PLAYER_AUDIO = stringPreferencesKey("player_audio_lang")
+        val PLAYER_SUB = stringPreferencesKey("player_subtitle_lang")
     }
 }

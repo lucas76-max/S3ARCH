@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -64,6 +67,8 @@ fun AppRoot(vm: S3archViewModel, incoming: MutableState<Intent?>? = null) {
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    // Deverrouillage valable pour la session en cours (perdu a la fermeture de l'app).
+    var unlocked by rememberSaveable { mutableStateOf(false) }
 
     // Lien recu d'une autre application (partage, magnet) ou lecture depuis une
     // notification : traite une seule fois, puis oublie.
@@ -84,7 +89,11 @@ fun AppRoot(vm: S3archViewModel, incoming: MutableState<Intent?>? = null) {
                     // Retour au premier plan : les trackers muets sont retentes.
                     vm.refreshSourceHealth()
                 }
-                Lifecycle.Event.ON_STOP -> vm.onAppBackground()
+                Lifecycle.Event.ON_STOP -> {
+                    vm.onAppBackground()
+                    // L'application quittee se reverrouille : le code est redemande au retour.
+                    if (vm.state.value.settings.appLockPin.isNotBlank()) unlocked = false
+                }
                 else -> Unit
             }
         }
@@ -136,6 +145,11 @@ fun AppRoot(vm: S3archViewModel, incoming: MutableState<Intent?>? = null) {
                 vm = vm,
                 snackbarHostState = snackbarHostState,
                 onFinish = { vm.finishOnboarding() },
+            )
+            // Verrouillage facultatif : le code n'est compare que sous forme d'empreinte.
+            state.settings.appLockPin.isNotBlank() && !unlocked -> AppLockScreen(
+                expectedHash = state.settings.appLockPin,
+                onUnlock = { unlocked = true },
             )
             else -> MainScaffold(state = state, vm = vm, snackbarHostState = snackbarHostState)
         }
@@ -264,6 +278,80 @@ private fun MainScaffold(
             }
         }
     }
+}
+
+/**
+ * Ecran de deverrouillage : demande le code et le compare a l'empreinte enregistree.
+ *
+ * Le code en clair n'est jamais stocke. Un appui sur « Déverrouiller » relance la
+ * comparaison ; le message d'erreur reste discret pour ne pas guider un curieux.
+ */
+@Composable
+private fun AppLockScreen(expectedHash: String, onUnlock: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(28.dp),
+        ) {
+            LogoMark(56)
+            Spacer(Modifier.height(14.dp))
+            Text("S3ARCH est verrouillé", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Entrez le code défini dans les réglages.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(18.dp))
+            OutlinedTextField(
+                value = code,
+                onValueChange = { value ->
+                    code = value.filter { it.isDigit() }.take(12)
+                    error = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Code") },
+                singleLine = true,
+                isError = error,
+                supportingText = if (error) {
+                    { Text("Code incorrect") }
+                } else {
+                    null
+                },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
+                ),
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    if (hashPin(code) == expectedHash) {
+                        onUnlock()
+                    } else {
+                        error = true
+                    }
+                },
+                enabled = code.length >= 4,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Déverrouiller")
+            }
+        }
+    }
+}
+
+/** Empreinte SHA-256 du code, identique a celle enregistree par le ViewModel. */
+private fun hashPin(pin: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    return digest.digest(pin.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }
 
 @Composable

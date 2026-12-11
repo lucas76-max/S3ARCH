@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +44,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -69,11 +73,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.s3arch.app.BuildConfig
+import com.s3arch.app.data.ArchiveClient
 import com.s3arch.app.data.ConfigExport
 import com.s3arch.app.data.BottomBarStyle
 import com.s3arch.app.data.MetadataSource
@@ -81,6 +87,7 @@ import com.s3arch.app.data.ThemeMode
 import com.s3arch.app.data.MediaType
 import com.s3arch.app.data.Tracker
 import com.s3arch.app.data.TrackerSource
+import com.s3arch.app.data.UpdateChannel
 import com.s3arch.app.data.UpdateRepository
 import com.s3arch.app.ui.FreeboxStatus
 import com.s3arch.app.ui.S3archViewModel
@@ -139,6 +146,9 @@ fun SettingsScreen(
     var rawgKey by rememberSaveable { mutableStateOf(state.settings.rawgKey) }
     var openSubtitlesKey by rememberSaveable { mutableStateOf(state.settings.openSubtitlesKey) }
     var subtitleLanguages by rememberSaveable { mutableStateOf(state.settings.subtitleLanguages) }
+    // Verrouillage de l'application : dialogue de definition, puis confirmation de retrait.
+    var pinDialogOpen by remember { mutableStateOf(false) }
+    var removeLockOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     LaunchedEffect(requestedPage) {
@@ -205,6 +215,36 @@ fun SettingsScreen(
             onApply = { filters ->
                 vm.saveFilters(filters)
                 filtersOpen = false
+            },
+        )
+    }
+
+    // Verrouillage : les dialogues vivent hors de la liste, comme les autres.
+    if (pinDialogOpen) {
+        PinDialog(
+            onDismiss = { pinDialogOpen = false },
+            onConfirm = { code ->
+                vm.setAppLock(code)
+                pinDialogOpen = false
+            },
+        )
+    }
+
+    if (removeLockOpen) {
+        AlertDialog(
+            onDismissRequest = { removeLockOpen = false },
+            title = { Text("Retirer le verrouillage ?") },
+            text = { Text("L'application s'ouvrira de nouveau sans code.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.removeAppLock()
+                        removeLockOpen = false
+                    },
+                ) { Text("Retirer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeLockOpen = false }) { Text("Annuler") }
             },
         )
     }
@@ -892,6 +932,59 @@ fun SettingsScreen(
             }
         }
 
+        // Parcours du disque de la box : facultatif, un bouton apparait dans la bibliotheque.
+        if (state.settings.freeboxConfigured &&
+            show("parcourir dossiers freebox disque fichiers explorateur bibliotheque", "freebox")
+        ) {
+            item {
+                SectionCard(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    title = "Parcourir le disque",
+                    subtitle = "Facultatif : lire un fichier déjà présent sur la Freebox.",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    vm.setFreeboxBrowseEnabled(!state.settings.freeboxBrowseEnabled)
+                                }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.size(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Parcourir les dossiers de la Freebox",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    "Sans retélécharger un fichier déjà présent sur le disque",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = state.settings.freeboxBrowseEnabled,
+                                onCheckedChange = { vm.setFreeboxBrowseEnabled(it) },
+                            )
+                        }
+                        Text(
+                            "Facultatif : ajoute un bouton de parcours dans la bibliothèque.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
         if ((state.settings.freeboxConfigured || showFreeboxSetup) &&
             show("accès hors du réseau local vpn wireguard hors reseau local distance tunnel", "freebox")
         ) {
@@ -937,12 +1030,32 @@ fun SettingsScreen(
                                     .padding(vertical = 6.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(source.label, style = MaterialTheme.typography.titleMedium)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        StatusDot(
+                                            color = when (state.sourceHealth[source.id]) {
+                                                true -> MaterialTheme.colorScheme.primary
+                                                false -> MaterialTheme.colorScheme.error
+                                                null -> MaterialTheme.colorScheme.outline
+                                            },
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                        Text(source.label, style = MaterialTheme.typography.titleMedium)
+                                    }
                                     Text(
-                                        if (usable) {
-                                            "Clé enregistrée"
-                                        } else {
-                                            "Aucune clé : à ajouter dans Général"
+                                        buildString {
+                                            if (usable) {
+                                                append("Clé enregistrée")
+                                            } else {
+                                                append("Aucune clé : à ajouter dans Général")
+                                            }
+                                            append(" · ")
+                                            append(
+                                                when (state.sourceHealth[source.id]) {
+                                                    true -> "répond"
+                                                    false -> "ne répond pas"
+                                                    null -> "non testée"
+                                                },
+                                            )
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -964,7 +1077,17 @@ fun SettingsScreen(
                                 .padding(vertical = 6.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Archive.org", style = MaterialTheme.typography.titleMedium)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    StatusDot(
+                                        color = when (state.sourceHealth[ArchiveClient.ARCHIVE_ID]) {
+                                            true -> MaterialTheme.colorScheme.primary
+                                            false -> MaterialTheme.colorScheme.error
+                                            null -> MaterialTheme.colorScheme.outline
+                                        },
+                                    )
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("Archive.org", style = MaterialTheme.typography.titleMedium)
+                                }
                                 Text(
                                     "Torrents publics d'archive.org, sans clé API",
                                     style = MaterialTheme.typography.bodySmall,
@@ -976,6 +1099,24 @@ fun SettingsScreen(
                                 onCheckedChange = { vm.toggleArchive() },
                             )
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        OutlinedButton(
+                            onClick = { vm.pingSourcesNow() },
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text("Retester tous les trackers")
+                        }
+                        Text(
+                            "Un tracker qui ne répond pas est ignoré pendant la recherche, au lieu d'être attendu.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -1410,6 +1551,106 @@ fun SettingsScreen(
             }
         }
 
+        // Canal de mise a jour : stable seulement, ou beta comprise.
+        if (show("mises à jour mises a jour mise a jour update canal stable beta version", "general")) {
+            item {
+                SectionCard(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    title = "Mises à jour",
+                    subtitle = "S3ARCH vérifie les releases GitHub au lancement.",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ThemeChoiceRow(
+                            title = "Canal",
+                            options = UpdateChannel.entries.map { it.id to it.label },
+                            selectedId = state.settings.updateChannel.id,
+                            onSelect = { vm.setUpdateChannel(UpdateChannel.fromId(it)) },
+                        )
+                        Text(
+                            "Beta : versions de test publiées avant la stable.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = { vm.checkForUpdates() },
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text("Vérifier maintenant")
+                        }
+                        val available = state.update
+                        if (available != null) {
+                            Text(
+                                "Version ${available.version} disponible.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verrouillage facultatif de l'application.
+        if (show("sécurité securite verrouillage code protection application confidentiel", "general")) {
+            item {
+                SectionCard(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    title = "Sécurité",
+                    subtitle = "Facultatif : demander un code à l'ouverture de l'application.",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.size(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Verrouillage de l'application",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    if (state.settings.appLockPin.isBlank()) {
+                                        "Aucun code : l'application s'ouvre directement."
+                                    } else {
+                                        "Verrouillage actif : un code est demandé au démarrage."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (state.settings.appLockPin.isBlank()) {
+                            Button(
+                                onClick = { pinDialogOpen = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(50),
+                            ) { Text("Définir un code") }
+                        } else {
+                            OutlinedButton(
+                                onClick = { removeLockOpen = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(50),
+                            ) { Text("Retirer le code") }
+                        }
+                        Text(
+                            "Le code est enregistré sous forme d'empreinte, jamais en clair.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
         if (show("a propos about version github logo application avertissement", "general")) {
         item {
             Surface(
@@ -1489,6 +1730,55 @@ fun SettingsScreen(
         }
         }
     }
+}
+
+/** Dialogue de definition du code de verrouillage : 4 chiffres minimum, saisis deux fois. */
+@Composable
+private fun PinDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    fun digitsOnly(value: String) = value.filter { it.isDigit() }.take(8)
+    val valid = code.length >= 4 && code == confirmation
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Code de verrouillage") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = digitsOnly(it) },
+                    label = { Text("Code (4 chiffres minimum)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirmation,
+                    onValueChange = { confirmation = digitsOnly(it) },
+                    label = { Text("Confirmer le code") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (confirmation.isNotEmpty() && !valid) {
+                    Text(
+                        "Le code doit contenir au moins 4 chiffres et être identique dans les deux champs.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(code) }, enabled = valid) { Text("Enregistrer") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Annuler") }
+        },
+    )
 }
 
 /** Petit nuancier rond : un appui applique la palette. */

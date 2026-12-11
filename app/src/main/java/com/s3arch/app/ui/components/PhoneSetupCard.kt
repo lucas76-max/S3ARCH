@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -29,6 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,6 +72,10 @@ fun PhoneSetupCard(
     val context = androidx.compose.ui.platform.LocalContext.current
     var batteryRestricted by remember { mutableStateOf(isBatteryRestricted(context)) }
     var notificationsAllowed by remember { mutableStateOf(notificationsEnabled(context)) }
+    // Curseur local : DataStore n'est ecrit qu'au relachement, pas a chaque pixel.
+    var batteryLimit by remember(state.settings.batteryLimit) {
+        mutableStateOf(state.settings.batteryLimit)
+    }
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
@@ -170,6 +176,45 @@ fun PhoneSetupCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            TargetSwitch(
+                title = "Télécharger la nuit",
+                subtitle = "Entre 23 h et 7 h seulement",
+                checked = state.settings.nightOnlyDownloads,
+                icon = Icons.Rounded.DarkMode,
+            ) { vm.setNightOnlyDownloads(!state.settings.nightOnlyDownloads) }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    if (batteryLimit == 0) {
+                        "Aucune limite de batterie"
+                    } else {
+                        "Aucun transfert sous $batteryLimit %"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    "Un transfert ne démarre pas quand la batterie est plus basse que ce seuil. " +
+                        "Laissez à 0 pour ne rien limiter.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Slider(
+                    value = batteryLimit.toFloat(),
+                    onValueChange = { batteryLimit = it.toInt() },
+                    onValueChangeFinished = { vm.setBatteryLimit(batteryLimit) },
+                    valueRange = 0f..100f,
+                )
+            }
+
+            TargetSwitch(
+                title = "Reprendre au retour du Wi-Fi",
+                subtitle = "Les transferts en pause repartent dès que le Wi-Fi revient",
+                checked = state.settings.resumeOnWifi,
+                icon = Icons.Rounded.Wifi,
+            ) { vm.setResumeOnWifi(!state.settings.resumeOnWifi) }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
             StatusRow(
                 title = "Optimisation de la batterie",
