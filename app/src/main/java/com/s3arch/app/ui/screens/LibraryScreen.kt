@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Timer
@@ -47,6 +49,9 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,7 +80,10 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.s3arch.app.data.Episode
 import com.s3arch.app.data.FreeboxTask
+import com.s3arch.app.data.LibrarySort
 import com.s3arch.app.data.PositionStore
+import com.s3arch.app.data.TARGET_FREEBOX
+import com.s3arch.app.data.TARGET_PHONE
 import com.s3arch.app.data.TmdbInfo
 import com.s3arch.app.data.TrackedDownload
 import com.s3arch.app.util.statusLabel
@@ -125,10 +134,14 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
     val phoneActive = state.phoneDownloads.count { it.isActive }
     val globalRate = totalRate + state.phoneDownloads.sumOf { it.rateBps }
     val anyTransfer = state.tracked.isNotEmpty() || state.phoneDownloads.isNotEmpty()
+    // Ordre choisi par l'utilisateur, applique avant le regroupement par saison.
+    val phoneOrdered = state.phoneDownloads.orderedPhoneBy(state.settings.librarySort)
+    val freeboxOrdered = state.tracked.orderedFreeboxBy(state.settings.librarySort)
     var confirmDelete by remember { mutableStateOf<TrackedDownload?>(null) }
     var confirmHide by remember { mutableStateOf<TrackedDownload?>(null) }
     var confirmPhone by remember { mutableStateOf<PhoneDownload?>(null) }
     var showAddSources by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var phoneDetail by remember { mutableStateOf<PhoneDownload?>(null) }
     var freeboxDetail by remember { mutableStateOf<TrackedDownload?>(null) }
     // Selection multiple : un appui long sur une carte entre en selection, puis un
@@ -179,6 +192,53 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                         Icon(Icons.Rounded.Close, contentDescription = "Annuler la sélection")
                     }
                 } else {
+                    val phoneRunning = state.phoneDownloads.any { it.isActive }
+                    val phonePaused = state.phoneDownloads.any { it.state == PhoneDownload.STATE_PAUSED }
+                    if (phoneRunning) {
+                        IconButton(onClick = { vm.pauseAllPhoneDownloads() }) {
+                            Icon(
+                                Icons.Rounded.Pause,
+                                contentDescription = "Mettre tout en pause",
+                            )
+                        }
+                    }
+                    if (phonePaused) {
+                        IconButton(onClick = { vm.resumeAllPhoneDownloads() }) {
+                            Icon(
+                                Icons.Rounded.PlayArrow,
+                                contentDescription = "Tout reprendre",
+                            )
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { sortMenuOpen = true }) {
+                            Icon(
+                                Icons.Rounded.Sort,
+                                contentDescription = "Trier la bibliothèque",
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false },
+                        ) {
+                            LibrarySort.entries.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = { Text(mode.label) },
+                                    leadingIcon = {
+                                        if (mode == state.settings.librarySort) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null)
+                                        } else {
+                                            Spacer(Modifier.size(24.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        vm.setLibrarySort(mode)
+                                        sortMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = { showAddSources = true }) {
                         Icon(Icons.Rounded.Add, contentDescription = "Ajouter un téléchargement")
                     }
@@ -226,7 +286,7 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                             state.phoneStorageLabel.ifBlank { "Aucun dossier choisi" },
                         )
                     }
-                    groupBySeason(state.phoneDownloads) { it.name }.forEach { group ->
+                    groupBySeason(phoneOrdered) { it.name }.forEach { group ->
                         group.title?.let { label ->
                             item(key = "ph-season-" + group.key) {
                                 SeasonLabel(label, group.items.size)
@@ -251,7 +311,7 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                     item(key = "freebox-header") {
                         SectionLabel("Sur la Freebox", state.settings.freeboxDownloadDir)
                     }
-                    groupBySeason(state.tracked) { it.title }.forEach { group ->
+                    groupBySeason(freeboxOrdered) { it.title }.forEach { group ->
                         group.title?.let { label ->
                             item(key = "fb-season-" + group.key) {
                                 SeasonLabel(label, group.items.size)
@@ -383,6 +443,21 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
         )
     }
 
+    // Liens recus d'une autre application (partage, magnet) : confirmation avant ajout.
+    val sharedSources = state.sharedSources
+    if (sharedSources != null) {
+        SharedSourcesDialog(
+            text = sharedSources,
+            phoneAvailable = state.settings.hasPhoneTarget,
+            freeboxAvailable = state.settings.freeboxConfigured,
+            onConfirm = { target ->
+                vm.addManualSources(sharedSources, target, context)
+                vm.consumeSharedSources()
+            },
+            onDismiss = { vm.consumeSharedSources() },
+        )
+    }
+
     if (showAddSources) {
         AddSourcesDialog(
             phoneAvailable = true,
@@ -466,6 +541,82 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
 
 /** Groupe d'une liste : une saison de serie, ou un media isole. */
 private class SeasonGroup<T>(val key: String, val title: String?, val items: List<T>)
+
+/** Ordre d'affichage des telechargements du telephone (la liste arrive du plus recent). */
+internal fun List<PhoneDownload>.orderedPhoneBy(mode: LibrarySort): List<PhoneDownload> = when (mode) {
+    LibrarySort.RECENT -> this
+    LibrarySort.NAME -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    LibrarySort.SIZE_DESC -> sortedWith(
+        compareByDescending<PhoneDownload> { if (it.totalBytes > 0L) it.totalBytes else it.doneBytes },
+    )
+    LibrarySort.SIZE_ASC -> sortedWith(
+        compareBy<PhoneDownload> { if (it.totalBytes > 0L) it.totalBytes else it.doneBytes },
+    )
+}
+
+/** Ordre d'affichage des transferts Freebox (la liste arrive du plus recent). */
+internal fun List<TrackedDownload>.orderedFreeboxBy(mode: LibrarySort): List<TrackedDownload> = when (mode) {
+    LibrarySort.RECENT -> this
+    LibrarySort.NAME -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+    LibrarySort.SIZE_DESC -> sortedWith(compareByDescending<TrackedDownload> { it.sizeBytes })
+    LibrarySort.SIZE_ASC -> sortedWith(compareBy<TrackedDownload> { it.sizeBytes })
+}
+
+/**
+ * Liens recus depuis une autre application.
+ *
+ * L'editeur complet vit dans `AddSourcesDialog` ; ici on confirme seulement la
+ * destination, car les liens sont deja remplis par l'application d'origine.
+ */
+@Composable
+private fun SharedSourcesDialog(
+    text: String,
+    phoneAvailable: Boolean,
+    freeboxAvailable: Boolean,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var target by rememberSaveable {
+        mutableStateOf(if (phoneAvailable) TARGET_PHONE else TARGET_FREEBOX)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+        title = { Text("Ajouter ce lien ?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text.trim().lines().first().take(200),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (phoneAvailable && freeboxAvailable) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = target == TARGET_PHONE,
+                            onClick = { target = TARGET_PHONE },
+                            label = { Text("Téléphone") },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected = target == TARGET_FREEBOX,
+                            onClick = { target = TARGET_FREEBOX },
+                            label = { Text("Freebox") },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(target) }) { Text("Ajouter") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Annuler") }
+        },
+    )
+}
 
 /**
  * Regroupe les medias par serie et par saison quand le nom contient `SxxEyy`.

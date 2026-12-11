@@ -1,5 +1,6 @@
 package com.s3arch.app.ui
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,9 +60,18 @@ import com.s3arch.app.ui.screens.SettingsScreen
 import com.s3arch.app.ui.screens.SetupScreen
 
 @Composable
-fun AppRoot(vm: S3archViewModel) {
+fun AppRoot(vm: S3archViewModel, incoming: MutableState<Intent?>? = null) {
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    // Lien recu d'une autre application (partage, magnet) ou lecture depuis une
+    // notification : traite une seule fois, puis oublie.
+    LaunchedEffect(incoming?.value) {
+        val intent = incoming?.value ?: return@LaunchedEffect
+        vm.handleIncomingIntent(context, intent)
+        incoming.value = null
+    }
 
     // Bascule LAN <-> VPN a chaque retour au premier plan, et coupe le tunnel quand
     // l'application passe en arriere-plan (le reste du telephone n'est pas ralenti).
@@ -134,6 +145,14 @@ private fun MainScaffold(
     snackbarHostState: SnackbarHostState,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
+
+    // Onglet demande de l'exterieur (notification, lien partage).
+    LaunchedEffect(state.requestedTab) {
+        val requested = state.requestedTab ?: return@LaunchedEffect
+        tab = requested
+        vm.consumeRequestedTab()
+    }
+
     // Page de reglages demandee depuis la recherche (« Ajouter plus de trackers »).
     var settingsPage by rememberSaveable { mutableStateOf<String?>(null) }
     val activeDownloads = state.tasks.values.count { !it.isDone && !it.isError }

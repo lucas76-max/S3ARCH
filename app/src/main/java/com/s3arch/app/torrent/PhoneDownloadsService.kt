@@ -112,7 +112,10 @@ class PhoneDownloadsService : Service() {
         val uploaded = active.sumOf { it.uploadedBytes }
         val progress = if (totalBytes > 0) ((doneBytes * 100) / totalBytes).toInt() else 0
 
-        val intent = Intent(this, MainActivity::class.java)
+        val intent = Intent(this, MainActivity::class.java).apply {
+            // Toucher la notification ouvre la bibliotheque, pas la recherche.
+            putExtra(com.s3arch.app.util.DownloadNotifier.EXTRA_TAB, 1)
+        }
         val pending = PendingIntent.getActivity(
             this,
             0,
@@ -143,6 +146,16 @@ class PhoneDownloadsService : Service() {
                 },
             )
             .setContentIntent(pending)
+            .addAction(
+                R.drawable.ic_stat_download,
+                "Mettre en pause",
+                PendingIntent.getService(
+                    this,
+                    1,
+                    Intent(this, PhoneDownloadsService::class.java).setAction(ACTION_STOP),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)

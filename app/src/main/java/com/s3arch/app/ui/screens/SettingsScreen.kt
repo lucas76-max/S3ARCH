@@ -41,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
@@ -102,6 +103,7 @@ import com.s3arch.app.ui.components.openFreeboxOs
 import com.s3arch.app.ui.theme.AccentPalette
 import com.s3arch.app.ui.theme.AccentPalettes
 import com.s3arch.app.util.AppLog
+import com.s3arch.app.util.formatBytes
 import androidx.compose.ui.platform.LocalContext
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -404,6 +406,79 @@ fun SettingsScreen(
                     vm = vm,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
+            }
+        }
+
+        // Stockage du telephone : espace libre, place prise par la bibliotheque.
+        if (show(
+                "stockage espace place libre téléphone telephone dossier fichier bibliotheque",
+                "general",
+            )
+        ) {
+            item {
+                SectionCard(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    title = "Stockage",
+                    subtitle = "Place occupée par les fichiers téléchargés et espace restant sur ce téléphone.",
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Espace libre",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    formatBytes(state.phoneFreeBytes),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Bibliothèque",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    formatBytes(state.libraryBytes),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        Text(
+                            "Dossier : " + state.phoneStorageLabel.ifBlank { "Aucun dossier choisi" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.phoneStorageLabel.isBlank()) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        Text(
+                            "${state.phoneDownloads.size} fichier(s) téléchargé(s) sur cet appareil",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = { vm.refreshPhoneStorage() },
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text("Actualiser")
+                        }
+                    }
+                }
             }
         }
 
@@ -1117,7 +1192,7 @@ fun SettingsScreen(
         }
         }
 
-        if (show("journaux journaux logs journal copier effacer diagnostic", "general")) {
+        if (show("journaux journaux logs journal copier effacer diagnostic rapport envoyer partage", "general")) {
         item {
             val logs by AppLog.entries.collectAsState()
             val clipboard = LocalClipboardManager.current
@@ -1182,6 +1257,24 @@ fun SettingsScreen(
                             enabled = logs.isNotEmpty(),
                         ) { Text("Effacer") }
                     }
+                    OutlinedButton(
+                        onClick = { vm.shareLogs(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Icon(
+                            Icons.Rounded.UploadFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text("Envoyer le journal")
+                    }
+                    Text(
+                        "Ouvre le partage Android avec le journal et la configuration, sans les clés API.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

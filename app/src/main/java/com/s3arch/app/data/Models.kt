@@ -181,6 +181,18 @@ enum class SortMode(val id: String, val label: String) {
     }
 }
 
+/** Ordre d'affichage de la bibliotheque (telephone et Freebox). */
+enum class LibrarySort(val id: String, val label: String) {
+    RECENT("recent", "Plus récents"),
+    NAME("name", "Nom A → Z"),
+    SIZE_DESC("size_desc", "Taille décroissante"),
+    SIZE_ASC("size_asc", "Taille croissante");
+
+    companion object {
+        fun fromId(id: String?): LibrarySort = entries.firstOrNull { it.id == id } ?: RECENT
+    }
+}
+
 /** Applique l'ordre choisi ; les tailles inconnues restent en fin de liste. */
 fun List<TorrentResult>.sortedFor(mode: SortMode): List<TorrentResult> = when (mode) {
     SortMode.SIZE_ASC -> sortedWith(
@@ -228,7 +240,41 @@ data class TorrentResult(
     val category: String? = null,
     val publishDate: String? = null,
     val mediaType: MediaType = MediaType.OTHER,
+    /**
+     * Nombre d'autres trackers qui proposent la meme release.
+     *
+     * Les doublons sont retires par [withoutDuplicates] : une seule ligne reste,
+     * avec le meilleur essaim et le nombre de trackers qui la proposent.
+     */
+    val alsoOn: Int = 0,
 )
+
+/**
+ * Retire les doublons entre trackers.
+ *
+ * Deux resultats sont consideres identiques quand le titre nettoye et la taille
+ * (au demi-gigaoctet pres) se ressemblent : plusieurs trackers relayent souvent le
+ * meme envoi. Le resultat garde est celui qui a le plus de sources.
+ */
+fun List<TorrentResult>.withoutDuplicates(): List<TorrentResult> {
+    val groups = LinkedHashMap<String, MutableList<TorrentResult>>()
+    forEach { result -> groups.getOrPut(duplicateKey(result)) { mutableListOf() } += result }
+    return groups.values.map { group ->
+        val best = group.maxWithOrNull(
+            compareBy<TorrentResult> { it.seeders }.thenBy { -it.sizeBytes },
+        ) ?: group.first()
+        best.copy(alsoOn = group.map { it.trackerId }.distinct().size - 1)
+    }
+}
+
+private fun duplicateKey(result: TorrentResult): String {
+    val title = result.title.lowercase()
+        .replace(Regex("[^a-z0-9]+"), " ")
+        .trim()
+    // Taille arrondie a 0,5 Go : deux encodages differents ne fusionnent pas.
+    val bucket = if (result.sizeBytes > 0L) result.sizeBytes / 536_870_912L else 0L
+    return "$title|$bucket"
+}
 
 /** Etat de la Freebox une fois decouverte. */
 data class FreeboxBox(
@@ -448,6 +494,10 @@ data class AppSettings(
     val openSubtitlesKey: String = "",
     /** Langues de sous-titres demandees, dans l'ordre de preference. */
     val subtitleLanguages: String = "fr,en",
+    /** Ne telecharge sur le telephone que sur un reseau non facture (Wi-Fi). */
+    val wifiOnlyDownloads: Boolean = false,
+    /** Ordre d'affichage de la bibliotheque. */
+    val librarySort: LibrarySort = LibrarySort.RECENT,
 ) {
 
     val hasPhoneTarget: Boolean get() = TARGET_PHONE in downloadTargets

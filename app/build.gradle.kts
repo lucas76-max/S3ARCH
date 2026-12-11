@@ -25,8 +25,8 @@ android {
         applicationIdSuffix = ".beta"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "1.6.6"
+        versionCode = 34
+        versionName = "1.6.7"
     }
 
     signingConfigs {

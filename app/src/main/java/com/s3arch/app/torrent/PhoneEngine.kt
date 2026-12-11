@@ -104,7 +104,7 @@ class PhoneEngine private constructor(context: Context) {
      * (taille differente de celle du torrent, fichier deplace) est signale sur sa
      * carte au lieu d'etre propose a la lecture.
      */
-    fun restore(records: List<PhoneDownload>) {
+    fun restore(records: List<PhoneDownload>, autoResume: Boolean = true) {
         if (_downloads.value.isNotEmpty()) return
         val interrupted = records.filter { it.isActive }
         _downloads.value = records.map { record ->
@@ -114,6 +114,8 @@ class PhoneEngine private constructor(context: Context) {
         _downloads.value.filter { it.isDone || it.isSeeding }.forEach { checkIntegrity(it) }
         if (interrupted.isEmpty()) return
         AppLog.info("Téléphone", "Reprise de ${interrupted.size} téléchargement(s) après redémarrage")
+        // Sur un reseau facture, les transferts restent en pause jusqu'a une reprise manuelle.
+        if (!autoResume) return
         interrupted.forEach { resume(it.id) }
     }
 

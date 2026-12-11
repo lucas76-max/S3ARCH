@@ -78,6 +78,8 @@ class SettingsRepository(private val context: Context) {
             archiveEnabled = prefs[ARCHIVE_ENABLED] ?: true,
             openSubtitlesKey = prefs[OPENSUBTITLES_KEY] ?: "",
             subtitleLanguages = prefs[SUBTITLE_LANGUAGES] ?: "fr,en",
+            wifiOnlyDownloads = prefs[WIFI_ONLY] ?: false,
+            librarySort = LibrarySort.fromId(prefs[LIBRARY_SORT]),
         )
     }
 
@@ -97,6 +99,16 @@ class SettingsRepository(private val context: Context) {
     /** Cle OpenSubtitles.com (recherche de sous-titres). */
     suspend fun setOpenSubtitlesKey(value: String) {
         context.dataStore.edit { it[OPENSUBTITLES_KEY] = value.trim() }
+    }
+
+    /** Telechargement sur le telephone uniquement sur un reseau non facture. */
+    suspend fun setWifiOnlyDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[WIFI_ONLY] = enabled }
+    }
+
+    /** Ordre d'affichage de la bibliotheque. */
+    suspend fun setLibrarySort(mode: LibrarySort) {
+        context.dataStore.edit { it[LIBRARY_SORT] = mode.id }
     }
 
     /** Langues de sous-titres demandees (`fr,en` par defaut). */
@@ -165,6 +177,8 @@ class SettingsRepository(private val context: Context) {
             prefs[ARCHIVE_ENABLED] = config.archiveEnabled
             if (config.openSubtitlesKey.isNotBlank()) prefs[OPENSUBTITLES_KEY] = config.openSubtitlesKey.trim()
             prefs[SUBTITLE_LANGUAGES] = config.subtitleLanguages.ifBlank { "fr,en" }
+            prefs[WIFI_ONLY] = config.wifiOnlyDownloads
+            prefs[LIBRARY_SORT] = LibrarySort.fromId(config.librarySort).id
             val targets = config.downloadTargets
                 .filter { it == TARGET_PHONE || it == TARGET_FREEBOX }
                 .toSet()
@@ -421,5 +435,7 @@ class SettingsRepository(private val context: Context) {
         val ARCHIVE_ENABLED = booleanPreferencesKey("archive_enabled")
         val OPENSUBTITLES_KEY = stringPreferencesKey("opensubtitles_key")
         val SUBTITLE_LANGUAGES = stringPreferencesKey("subtitle_languages")
+        val WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
+        val LIBRARY_SORT = stringPreferencesKey("library_sort")
     }
 }

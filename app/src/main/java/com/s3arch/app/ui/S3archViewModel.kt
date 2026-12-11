@@ -3,7 +3,10 @@ package com.s3arch.app.ui
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import com.s3arch.app.BuildConfig
 import androidx.lifecycle.AndroidViewModel
@@ -17,6 +20,7 @@ import com.s3arch.app.data.PositionStore
 import com.s3arch.app.data.FreeboxApi
 import com.s3arch.app.data.FreeboxException
 import com.s3arch.app.data.KeyImport
+import com.s3arch.app.data.LibrarySort
 import com.s3arch.app.data.PlaybackKeepAlive
 import com.s3arch.app.data.RawgClient
 import com.s3arch.app.data.FreeboxTask
@@ -37,6 +41,7 @@ import com.s3arch.app.data.Tracker
 import com.s3arch.app.data.TrackerException
 import com.s3arch.app.data.TrackerSource
 import com.s3arch.app.data.TrackedDownload
+import com.s3arch.app.data.withoutDuplicates
 import com.s3arch.app.data.UpdateException
 import com.s3arch.app.data.UpdateRepository
 import com.s3arch.app.data.VlcProxyServer
@@ -58,6 +63,7 @@ import com.s3arch.app.torrent.spaceProblem
 import com.s3arch.app.util.ApkInstaller
 import com.s3arch.app.util.AppLog
 import com.s3arch.app.util.DownloadUrls
+import com.s3arch.app.util.DownloadNotifier
 import com.s3arch.app.ui.player.PlayerActivity
 import com.s3arch.app.util.VlcLauncher
 import com.s3arch.app.util.formatBytes
@@ -138,6 +144,10 @@ data class UiState(
     val targetPrompt: DownloadRequest? = null,
     /** Confirmation demandee avant un telechargement de plus de 10 Go. */
     val sizeWarning: DownloadRequest? = null,
+    /** Liens recus depuis une autre application, a confirmer dans la bibliotheque. */
+    val sharedSources: String? = null,
+    /** Onglet a ouvrir a la demande (notification, partage). */
+    val requestedTab: Int? = null,
     /** Fiches TMDB deja recuperees, indexees par « tracker:id ». */
     val tmdb: Map<String, TmdbInfo> = emptyMap(),
     /** Fiches de la bibliotheque, indexees par titre normalise. */
@@ -145,6 +155,9 @@ data class UiState(
 ) {
     /** Vrai quand la box a explicitement refuse le droit utile au VPN. */
     val needsSettingsRight: Boolean get() = freeboxRights?.contains("settings") == false
+
+    /** Octets deja ecrits sur le telephone (bibliotheque locale). */
+    val libraryBytes: Long get() = phoneDownloads.sumOf { it.doneBytes }
 }
 
 class S3archViewModel(app: Application) : AndroidViewModel(app) {
@@ -209,7 +222,16 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             engine.downloads.collect { items ->
+                val before = _state.value.phoneDownloads
                 _state.update { it.copy(phoneDownloads = items) }
+                // Notification de fin, une seule fois par fichier : le bouton « Lire »
+                // ouvre directement le fichier telecharge.
+                items.forEach { item ->
+                    val was = before.firstOrNull { it.id == item.id }
+                    if (was != null && !was.isDone && item.isDone) {
+                        DownloadNotifier.notifyDone(getApplication(), item)
+                    }
+                }
                 // Une ecriture DataStore toutes les 800 ms userait la flash : on
                 // sauvegarde a la fin des transferts et au maximum toutes les 4 s.
                 val now = System.currentTimeMillis()
@@ -522,6 +544,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             val results = outcomes.flatMap { (_, result) -> result.getOrDefault(emptyList()) }
+                .withoutDuplicates()
                 .sortedWith(
                     compareBy(
                         { if (it.sizeBytes > 0) 0 else 1 },
@@ -1419,6 +1442,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startPhone(request: DownloadRequest) {
         if (!ensurePhoneFolder()) return
+        if (!networkAllowsDownload()) return
         val sources = buildList {
             request.magnet?.let { phoneSourceOf(it) }?.let { add(it) }
             if (isEmpty()) request.url?.let { phoneSourceOf(it) }?.let { add(it) }
@@ -1446,6 +1470,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (target == TARGET_PHONE) {
             if (!ensurePhoneFolder()) return
+            if (!networkAllowsDownload()) return
             var added = 0
             lines.forEach { line ->
                 val source = phoneSourceOf(line)
@@ -1480,6 +1505,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     fun importTorrentFiles(context: Context, uris: List<Uri>) {
         if (uris.isEmpty()) return
         if (!ensurePhoneFolder()) return
+        if (!networkAllowsDownload()) return
         viewModelScope.launch {
             var added = 0
             uris.forEach { uri ->
@@ -1509,6 +1535,7 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     fun pausePhoneDownload(id: String) = engine.pause(id)
 
     fun resumePhoneDownload(id: String) {
+        if (!networkAllowsDownload()) return
         engine.resume(id)
         PhoneDownloadsService.start(getApplication())
     }
@@ -1564,6 +1591,154 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSubtitleLanguages(value: String) {
         viewModelScope.launch { repo.setSubtitleLanguages(value) }
+    }
+
+    // ------------------------------------------------------------------ reseau et confort
+
+    /** Telechargement sur le telephone seulement sur un reseau non facture. */
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setWifiOnlyDownloads(enabled)
+            message(
+                if (enabled) "Téléchargement sur le téléphone : Wi-Fi uniquement"
+                else "Téléchargement sur le téléphone : tous les réseaux",
+            )
+        }
+    }
+
+    /** Ordre d'affichage de la bibliotheque. */
+    fun setLibrarySort(mode: LibrarySort) {
+        viewModelScope.launch { repo.setLibrarySort(mode) }
+    }
+
+    /**
+     * Un reseau facture (donnees mobiles) est refuse quand « Wi-Fi uniquement » est actif.
+     *
+     * Un reseau inconnu n'est pas bloque : hors ligne, l'utilisateur doit garder la
+     * possibilite de lancer un transfert qui demarrera plus tard.
+     */
+    private fun networkAllowsDownload(): Boolean {
+        if (!_state.value.settings.wifiOnlyDownloads) return true
+        val manager = getApplication<Application>()
+            .getSystemService(ConnectivityManager::class.java) ?: return true
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return true
+        val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        if (metered) {
+            message("Wi-Fi uniquement : connectez-vous à un Wi-Fi ou changez le réglage")
+            return false
+        }
+        return true
+    }
+
+    /** Met en pause tous les transferts du telephone. */
+    fun pauseAllPhoneDownloads() {
+        val active = engine.downloads.value.filter { it.isActive }
+        if (active.isEmpty()) {
+            message("Aucun téléchargement en cours")
+            return
+        }
+        active.forEach { engine.pause(it.id) }
+        message("${active.size} téléchargement(s) en pause")
+    }
+
+    /** Reprend tous les transferts du telephone en pause. */
+    fun resumeAllPhoneDownloads() {
+        if (!networkAllowsDownload()) return
+        val paused = engine.downloads.value.filter {
+            !it.isDone && it.state == PhoneDownload.STATE_PAUSED
+        }
+        if (paused.isEmpty()) {
+            message("Aucun téléchargement en pause")
+            return
+        }
+        paused.forEach { engine.resume(it.id) }
+        PhoneDownloadsService.start(getApplication())
+        message("${paused.size} téléchargement(s) repris")
+    }
+
+    /**
+     * Lien recu depuis une autre application (partage, magnet, fichier .torrent).
+     *
+     * Avec deux destinations possibles, la bibliotheque demande laquelle utiliser :
+     * le texte est transmis au dialogue d'ajout, deja rempli.
+     */
+    fun importSharedText(text: String) {
+        val lines = parseSourceLines(text)
+        if (lines.isEmpty()) {
+            message("Lien non reconnu : magnet ou adresse .torrent attendu")
+            return
+        }
+        val targets = _state.value.settings.downloadTargets
+        when {
+            TARGET_FREEBOX in targets && TARGET_PHONE in targets -> {
+                _state.update { it.copy(sharedSources = lines.joinToString("\n"), requestedTab = 1) }
+            }
+            TARGET_FREEBOX in targets -> addManualSources(text, TARGET_FREEBOX, getApplication())
+            else -> addManualSources(text, TARGET_PHONE, getApplication())
+        }
+    }
+
+    fun consumeSharedSources() {
+        _state.update { it.copy(sharedSources = null) }
+    }
+
+    fun consumeRequestedTab() {
+        _state.update { it.copy(requestedTab = null) }
+    }
+
+    /** Traite un intent entrant : partage d'un lien, magnet, ou lecture depuis une notification. */
+    fun handleIncomingIntent(context: Context, intent: Intent?) {
+        if (intent == null) return
+        val playId = intent.getStringExtra(DownloadNotifier.EXTRA_PLAY_PHONE)
+        if (!playId.isNullOrBlank()) {
+            val download = _state.value.phoneDownloads.firstOrNull { it.id == playId }
+            if (download != null) {
+                playPhoneDownload(context, download)
+            } else {
+                message("Fichier introuvable : il a peut-être été supprimé")
+                _state.update { it.copy(requestedTab = 1) }
+            }
+            return
+        }
+        intent.getIntExtra(DownloadNotifier.EXTRA_TAB, -1).takeIf { it >= 0 }?.let { requested ->
+            _state.update { it.copy(requestedTab = requested) }
+        }
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
+        if (!text.isNullOrBlank()) importSharedText(text)
+    }
+
+    /** Journal + configuration sans secret, pret a etre partage pour un rapport de bug. */
+    fun shareLogs(context: Context) {
+        val settings = _state.value.settings
+        val text = buildString {
+            appendLine("S3ARCH ${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})")
+            appendLine(
+                "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) — " +
+                    "${Build.MANUFACTURER} ${Build.MODEL}",
+            )
+            appendLine("Trackers actifs : " + settings.enabledSources().joinToString(", ") { it.label })
+            appendLine("Freebox : " + if (settings.freeboxConfigured) "configurée" else "non configurée")
+            appendLine("Dossier téléphone : " + engine.storageLabel.ifBlank { "aucun" })
+            appendLine("Espace libre : " + formatBytes(engine.freeBytes()))
+            appendLine("Téléchargements téléphone : ${_state.value.phoneDownloads.size}")
+            appendLine("Transferts Freebox : ${_state.value.tracked.size}")
+            appendLine("----------------------------------------")
+            append(AppLog.asText().takeLast(30_000))
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Journal S3ARCH ${BuildConfig.VERSION_NAME}")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(send, "Envoyer le journal").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { message("Aucune application pour envoyer le journal") }
     }
 
     fun message(text: String) {

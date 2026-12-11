@@ -694,6 +694,13 @@ private fun ResultCard(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                 ) {
                     Pill(text = result.trackerLabel, tint = MaterialTheme.colorScheme.secondary)
+                    if (result.alsoOn > 0) {
+                        // Meme release vue sur d'autres trackers : les doublons sont retires.
+                        Pill(
+                            text = "+${result.alsoOn}",
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
                     if (result.mediaType != MediaType.OTHER) {
                         Pill(
                             text = result.mediaType.label,
@@ -867,6 +874,9 @@ private fun ResultDetailsDialog(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                             ) {
                                 Pill(result.trackerLabel, tint = MaterialTheme.colorScheme.secondary)
+                                if (result.alsoOn > 0) {
+                                    Pill("aussi sur ${result.alsoOn} tracker(s)", tint = MaterialTheme.colorScheme.secondary)
+                                }
                                 Pill(
                                     formatBytes(result.sizeBytes),
                                     tint = MaterialTheme.colorScheme.primary,
