@@ -17,6 +17,45 @@ import java.io.StringReader
  */
 class TorznabClient {
 
+    /** Client court reserve au ping de demarrage : il ne doit jamais ralentir le lancement. */
+    private val probeClient = Network.http.newBuilder()
+        .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * Verifie rapidement qu'un tracker repond, sans valider la cle.
+     *
+     * Une reponse HTTP (meme 401 ou 403) prouve que le serveur est joignable : la
+     * recherche aboutira vite. Une erreur reseau (DNS, timeout, 5xx) marque la source
+     * comme muette, pour ne plus l'attendre dans les recherches suivantes.
+     */
+    suspend fun probe(source: TrackerSource): Boolean = withContext(Dispatchers.IO) {
+        if (source.apiKey.isBlank()) return@withContext false
+        val httpUrl = source.url.trim().toHttpUrlOrNull() ?: return@withContext false
+        val builder = httpUrl.newBuilder()
+        if (httpUrl.queryParameter("t") == null) builder.addQueryParameter("t", "search")
+        if (httpUrl.queryParameter("apikey") == null) {
+            builder.addQueryParameter("apikey", source.apiKey.trim())
+        }
+        if (httpUrl.queryParameter("q") == null) builder.addQueryParameter("q", "test")
+        if (httpUrl.queryParameter("limit") == null) builder.addQueryParameter("limit", "1")
+        val request = Request.Builder()
+            .url(builder.build())
+            .header("Accept", "application/rss+xml, application/xml, text/xml, */*")
+            .get()
+            .build()
+        val reachable = runCatching {
+            probeClient.newCall(request).execute().use { it.code < 500 }
+        }.getOrDefault(false)
+        AppLog.info(
+            "Tracker",
+            "${source.label} : ${if (reachable) "répond" else "ne répond pas"}",
+        )
+        reachable
+    }
+
     suspend fun search(source: TrackerSource, query: String): List<TorrentResult> =
         withContext(Dispatchers.IO) {
             if (source.apiKey.isBlank()) throw TrackerException("Cle API ${source.label} manquante")

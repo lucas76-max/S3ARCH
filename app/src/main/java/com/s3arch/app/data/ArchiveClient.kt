@@ -34,6 +34,33 @@ class ArchiveClient {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val metadataCache = ConcurrentHashMap<String, ArchiveItem?>()
 
+    /** Client court pour le ping de demarrage. */
+    private val probeClient = Network.http.newBuilder()
+        .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
+    /** Verifie que l'API Archive.org repond, sans demander de resultat. */
+    suspend fun probe(): Boolean = withContext(Dispatchers.IO) {
+        val url = "https://archive.org/advancedsearch.php".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("q", "S3ARCH")
+            ?.addQueryParameter("fl[]", "identifier")
+            ?.addQueryParameter("rows", "0")
+            ?.addQueryParameter("output", "json")
+            ?.build() ?: return@withContext false
+        val reachable = runCatching {
+            probeClient.newCall(Request.Builder().url(url).get().build())
+                .execute()
+                .use { it.isSuccessful }
+        }.getOrDefault(false)
+        AppLog.info(
+            "Archive.org",
+            if (reachable) "L'API répond" else "L'API ne répond pas",
+        )
+        reachable
+    }
+
     private data class ArchiveDoc(
         val identifier: String,
         val title: String,

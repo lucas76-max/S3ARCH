@@ -79,7 +79,11 @@ fun AppRoot(vm: S3archViewModel, incoming: MutableState<Intent?>? = null) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> vm.applyNetworkMode()
+                Lifecycle.Event.ON_START -> {
+                    vm.applyNetworkMode()
+                    // Retour au premier plan : les trackers muets sont retentes.
+                    vm.refreshSourceHealth()
+                }
                 Lifecycle.Event.ON_STOP -> vm.onAppBackground()
                 else -> Unit
             }

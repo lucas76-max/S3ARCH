@@ -144,6 +144,11 @@ data class UiState(
     val targetPrompt: DownloadRequest? = null,
     /** Confirmation demandee avant un telechargement de plus de 10 Go. */
     val sizeWarning: DownloadRequest? = null,
+    /**
+     * Trackers qui ont repondu au ping de demarrage (`true`) ou non (`false`).
+     * Un tracker absent de la table n'a pas encore ete teste : il reste interroge.
+     */
+    val sourceHealth: Map<String, Boolean> = emptyMap(),
     /** Liens recus depuis une autre application, a confirmer dans la bibliotheque. */
     val sharedSources: String? = null,
     /** Onglet a ouvrir a la demande (notification, partage). */
@@ -193,6 +198,9 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile private var refreshing = false
 
+    /** Horodatage du dernier ping des trackers. */
+    @Volatile private var lastHealthProbe = 0L
+
     init {
         viewModelScope.launch {
             repo.settings.collect { settings ->
@@ -219,6 +227,9 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             // gelee le processus des que l'ecran se verrouille.
             if (engine.downloads.value.any { it.isActive }) PhoneDownloadsService.start(app)
             _state.update { it.copy(phoneDownloads = engine.downloads.value) }
+            // Ping des trackers au demarrage : une source muette n'est plus attendue
+            // pendant les recherches.
+            probeSources(settings.enabledSources(), settings.archiveEnabled)
         }
         viewModelScope.launch {
             engine.downloads.collect { items ->
@@ -486,6 +497,44 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Ping de chaque source active, en parallele.
+     *
+     * Le resultat sert a la recherche suivante : une source qui ne repond pas est
+     * ecartee, au lieu d'etre attendue jusqu'au delai reseau.
+     */
+    private fun probeSources(sources: List<TrackerSource>, withArchive: Boolean) {
+        if (sources.isEmpty() && !withArchive) return
+        lastHealthProbe = System.currentTimeMillis()
+        viewModelScope.launch {
+            val outcomes = coroutineScope {
+                val jobs = sources
+                    .map { source -> async { source.id to torznab.probe(source) } }
+                    .toMutableList()
+                if (withArchive) {
+                    jobs += async { ArchiveClient.ARCHIVE_ID to archive.probe() }
+                }
+                jobs.awaitAll()
+            }
+            val health = outcomes.toMap()
+            _state.update { it.copy(sourceHealth = it.sourceHealth + health) }
+            val down = outcomes.filter { !it.second }.map { it.first }
+            if (down.isEmpty()) {
+                AppLog.info("Tracker", "Toutes les sources répondent")
+            } else {
+                AppLog.warn("Tracker", "Sans réponse, ignorées : ${down.joinToString(", ")}")
+            }
+        }
+    }
+
+    /** Re-ping apres un retour au premier plan (au plus une fois par minute). */
+    fun refreshSourceHealth() {
+        if (System.currentTimeMillis() - lastHealthProbe < 60_000) return
+        val settings = _state.value.settings
+        if (!settings.onboardingDone) return
+        probeSources(settings.enabledSources(), settings.archiveEnabled)
+    }
+
     fun search(query: String = _state.value.query) {
         val term = query.trim()
         if (term.isBlank()) {
@@ -493,11 +542,21 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val settings = _state.value.settings
-        val sources = settings.enabledSources()
+        // Une source muette au demarrage n'est pas attendue : elle est ecartee.
+        val health = _state.value.sourceHealth
+        val configured = settings.enabledSources()
+        val sources = configured.filter { health[it.id] != false }
+        val skipped = configured.filter { health[it.id] == false }
         // Archive.org ne demande aucune cle : il participe des qu'il est actif.
-        val useArchive = settings.archiveEnabled
+        val useArchive = settings.archiveEnabled && health[ArchiveClient.ARCHIVE_ID] != false
         if (sources.isEmpty() && !useArchive) {
-            message("Activez un tracker ou ajoutez une clé API dans les réglages")
+            message(
+                if (skipped.isNotEmpty() || (settings.archiveEnabled && !useArchive)) {
+                    "Aucun tracker ne répond : vérifiez le réseau, puis relancez la recherche"
+                } else {
+                    "Activez un tracker ou ajoutez une clé API dans les réglages"
+                },
+            )
             return
         }
         val totalSources = sources.size + if (useArchive) 1 else 0
@@ -554,7 +613,9 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
                 )
             val errors = outcomes.mapNotNull { (tracker, result) ->
                 result.exceptionOrNull()?.let { tracker.label to (it.message ?: "Erreur inconnue") }
-            }.toMap()
+            }.toMap() + skipped.associate { source ->
+                source.label to "Pas de réponse : ignoré pour cette recherche"
+            }
 
             _state.update {
                 it.copy(
@@ -1279,7 +1340,13 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(searching = true) }
             val outcome = runCatching { torznab.testConnection(source) }
-            _state.update { it.copy(searching = false) }
+            // Un test reussi remet la source dans les recherches suivantes.
+            _state.update {
+                it.copy(
+                    searching = false,
+                    sourceHealth = it.sourceHealth + (source.id to outcome.isSuccess),
+                )
+            }
             message(
                 outcome.getOrElse { e ->
                     (e as? TrackerException)?.message ?: "Échec du test : ${e.message}"
