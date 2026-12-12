@@ -38,7 +38,7 @@ class SettingsRepository(private val context: Context) {
             yggRebornUrl = prefs[URL_YGG] ?: Tracker.YGG_REBORN.defaultUrl,
             zxxClubKey = prefs[KEY_ZXX] ?: "",
             zxxClubUrl = prefs[URL_ZXX] ?: Tracker.ZXX_CLUB.defaultUrl,
-            enabledTrackers = prefs[ENABLED] ?: Tracker.entries.map { it.id }.toSet(),
+            enabledTrackers = prefs[ENABLED] ?: emptySet(),
             customTrackers = decodeCustom(prefs[CUSTOM]),
             freeboxHost = prefs[FB_HOST] ?: "mafreebox.freebox.fr",
             freeboxApiBase = prefs[FB_BASE] ?: "/api/v8",

@@ -452,7 +452,9 @@ data class AppSettings(
     val yggRebornUrl: String = Tracker.YGG_REBORN.defaultUrl,
     val zxxClubKey: String = "",
     val zxxClubUrl: String = Tracker.ZXX_CLUB.defaultUrl,
-    val enabledTrackers: Set<String> = Tracker.entries.map { it.id }.toSet(),
+    // Aucun tracker integre n'est fourni : ceux deja configures restent utilisables, et
+    // l'utilisateur ajoute ses propres endpoints Torznab.
+    val enabledTrackers: Set<String> = emptySet(),
     val customTrackers: List<CustomTracker> = emptyList(),
     val freeboxHost: String = "mafreebox.freebox.fr",
     val freeboxApiBase: String = "/api/v8",
