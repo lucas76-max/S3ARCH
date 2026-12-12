@@ -5,15 +5,19 @@ Cherchez un film, une série ou un album, envoyez-le sur votre Freebox en un app
 [![Release](https://img.shields.io/github/v/release/lucas76-max/S3ARCH?label=release&color=4f46e5)](https://github.com/lucas76-max/S3ARCH/releases/latest)
 [![Android 8+](https://img.shields.io/badge/Android-8.0%2B-3ddc84?logo=android&logoColor=white)](#installation)
 
-S3ARCH est une application Android qui interroge plusieurs trackers en même temps, envoie le torrent
+S3ARCH est une application Android qui interroge plusieurs sources en même temps, envoie le torrent
 choisi à votre Freebox (ou le télécharge sur le téléphone) et vous laisse suivre l'avancement puis lire
 le fichier, sans quitter l'appli.
+
+**L'application ne fournit aucun tracker.** Elle ne contient ni adresse, ni nom, ni clé d'un tracker
+illégal. C'est vous qui ajoutez vos propres sources. Seul Archive.org, une archive publique de médias
+légaux, est proposé.
 
 <!-- Ajoutez ici 2 ou 3 captures d'écran : recherche, transferts, lecteur -->
 
 ## Ce que vous pouvez faire
 
-**Chercher partout d'un coup.** Une seule recherche interroge tous les trackers configurés en quelques secondes. Vous pouvez aussi ajouter n'importe quel autre tracker compatible Torznab.
+**Chercher partout d'un coup.** Une seule recherche interroge toutes les sources que vous avez ajoutées en quelques secondes. Vous pouvez ajouter n'importe quel tracker compatible Torznab.
 Les résultats se trient par taille, seeders, date ou nom, et se filtrent par type de contenu. Les
 torrents sans seeder sont masqués par défaut. Vous pouvez ajouter une clé d'API TMDB afin d'afficher les images des films.
 
@@ -43,23 +47,19 @@ Android 8.0 ou plus récent est nécessaire.
 
 ## Premier lancement
 
-Au premier démarrage, l'appli vous guide : vous renseignez les trackers que vous  voulez utiliser, puis vous
+Au premier démarrage, l'appli vous guide : vous ajoutez les sources que vous voulez utiliser, puis vous
 appairez votre Freebox en suivant les étapes à l'écran. Tout reste modifiable ensuite dans les
 paramètres.
 
-## Configurer les trackers
+## Ajouter vos propres trackers
 
-Chaque tracker demande une clé API (ou passkey) que vous récupérez sur votre compte. L'adresse
-de l'API peut être changée dans l'appli avec le bouton « URL ».
+S3ARCH ne fournit aucun tracker et ne référence aucun site de téléchargement. Le seul service
+proposé est Archive.org, une archive publique de médias légaux, qui ne demande pas de clé.
 
-| Tracker      | Adresse de l'API                          | Où trouver la clé                                |
-| ------------ | ----------------------------------------- | ------------------------------------------------ |
-| C411         | `https://c411.org/api`                    | Profil → Paramètres                              |
-| TR4KER       | `https://tr4ker.net/api/torznab`          | Mon compte → Paramètres                          |
-| V3X          | `https://api.v3x.club/torznab`            | Compte → Paramètres → Intégrations → clé Torznab |
-| AstraTorrent | `https://astratorrent.la/api/torznab.php` | Mon cockpit → Seedbox & *Arr → clé API           |
-| YGG Reborn   | `https://www.yggreborn.org/api`           | En haut du site : API → passkey                  |
-| ZXX Club     | `https://zxxclub.com/api/torznab`         | Compte → API & Applications → clé de lecture     |
+Pour les autres sources, c'est vous qui les ajoutez. Il faut un tracker compatible Torznab, avec son
+adresse d'API et votre clé (ou passkey), que vous récupérez sur votre compte. Dans l'appli, ouvrez
+Réglages → Trackers, puis appuyez sur « Ajouter mon tracker Torznab ». L'adresse de l'API reste
+modifiable à tout moment.
 
 ## Avertissement
 
@@ -73,7 +73,7 @@ Stack : Kotlin 2.0.21, Jetpack Compose (Material 3, couleurs dynamiques), OkHttp
 Media3/ExoPlayer et `wireguard-android`. minSdk 26, targetSdk 35.
 
 Les recherches utilisent l'API Torznab standard :
-`?t=search&apikey=…&q=…&limit=100&extended=1` (50 résultats pour YGG Reborn).
+`?t=search&apikey=…&q=…&limit=100&extended=1` (jusqu'à 50 résultats par source).
 
 Pour compiler (JDK 17, Android SDK avec platform 35 et build-tools 35.0.0) :
 

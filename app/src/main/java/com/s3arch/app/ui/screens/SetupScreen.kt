@@ -53,6 +53,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -87,7 +88,6 @@ import com.s3arch.app.ui.components.LogoMark
 import com.s3arch.app.ui.components.PhoneSetupCard
 import com.s3arch.app.ui.components.SectionCard
 import com.s3arch.app.ui.components.TrackerKeyEditor
-import com.s3arch.app.ui.components.TrackerChoice
 import com.s3arch.app.ui.components.TrackerLogo
 import com.s3arch.app.ui.components.scaleOnPress
 
@@ -410,36 +410,75 @@ fun SetupScreen(
                         1 -> {
                             SectionCard(
                                 title = "Vos trackers",
-                                subtitle = "Choisissez ceux que S3ARCH doit interroger. Modifiable à tout moment.",
+                                subtitle = "S3ARCH ne fournit aucun tracker : vous ajoutez les vôtres.",
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Tracker.entries.chunked(2).forEach { row ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            row.forEach { tracker ->
-                                                TrackerChoice(
-                                                    tracker = tracker,
-                                                    selected = tracker.id in selectedTrackers,
-                                                    onToggle = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Archive.org", style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                "Torrents publics, sans clé API",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = state.settings.archiveEnabled,
+                                            onCheckedChange = { vm.toggleArchive() },
+                                        )
+                                    }
+                                    // Trackers deja configures lors d'une installation precedente :
+                                    // ils restent disponibles, rien n'est supprime.
+                                    val kept = state.settings.configuredTrackers
+                                    if (kept.isNotEmpty()) {
+                                        Text(
+                                            "Trackers déjà configurés sur cet appareil (conservés) :",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                        kept.forEach { tracker ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    tracker.label,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Switch(
+                                                    checked = tracker.id in selectedTrackers,
+                                                    onCheckedChange = {
                                                         selectedTrackers = if (tracker.id in selectedTrackers) {
                                                             selectedTrackers - tracker.id
                                                         } else {
                                                             selectedTrackers + tracker.id
                                                         }
                                                     },
-                                                    modifier = Modifier.weight(1f),
                                                 )
                                             }
-                                            if (row.size == 1) Spacer(Modifier.weight(1f))
                                         }
                                     }
+                                    state.settings.customTrackers.forEach { custom ->
+                                        Text(
+                                            "${custom.label} · ${custom.url}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showAddTracker = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(50),
+                                    ) { Text("Ajouter mon tracker Torznab") }
                                 }
                             }
                             Text(
-                                "Les clés API seront demandées à l'étape suivante pour les trackers " +
-                                    "sélectionnés. Une seule clé suffit pour démarrer.",
+                                "Aucun tracker n'est inclus dans l'application. Archive.org fonctionne " +
+                                    "sans clé ; pour les autres sources, munissez-vous de votre propre " +
+                                    "endpoint Torznab. Tout reste modifiable dans les réglages.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -447,11 +486,33 @@ fun SetupScreen(
 
                         2 -> {
                             if (chosen.isEmpty()) {
-                                Text(
-                                    "Aucun tracker sélectionné : revenez à l'étape précédente.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
+                                SectionCard(
+                                    title = "Clés API",
+                                    subtitle = "Facultatif : Archive.org fonctionne sans clé.",
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            "S3ARCH ne fournit aucun tracker. Ajoutez votre propre tracker " +
+                                                "Torznab, ou continuez avec Archive.org seul.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        OutlinedButton(
+                                            onClick = { showAddTracker = true },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(50),
+                                        ) { Text("Ajouter mon tracker Torznab") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                configImporter.launch(
+                                                    arrayOf("application/json", "text/plain", "*/*"),
+                                                )
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(50),
+                                        ) { Text("Importer une configuration (.json)") }
+                                    }
+                                }
                             } else {
                                 SectionCard(
                                     title = "Vos clés API",
@@ -675,7 +736,7 @@ fun SetupScreen(
                                 vm.setEnabledTrackers(selectedTrackers)
                                 step = 2
                             },
-                            enabled = selectedTrackers.isNotEmpty(),
+                            enabled = selectedTrackers.isNotEmpty() || state.settings.archiveEnabled,
                             modifier = Modifier.height(56.dp),
                             shape = RoundedCornerShape(50),
                         ) { Text("Continuer", style = MaterialTheme.typography.labelLarge) }
@@ -685,7 +746,7 @@ fun SetupScreen(
                                 persistKeys()
                                 step = 3
                             },
-                            enabled = hasKey,
+                            enabled = hasKey || state.settings.archiveEnabled,
                             modifier = Modifier.height(56.dp),
                             shape = RoundedCornerShape(50),
                         ) { Text("Continuer", style = MaterialTheme.typography.labelLarge) }

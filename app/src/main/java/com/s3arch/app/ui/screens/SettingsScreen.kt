@@ -103,7 +103,6 @@ import com.s3arch.app.ui.components.SearchFiltersDialog
 import com.s3arch.app.ui.components.SectionCard
 import com.s3arch.app.ui.components.StatusDot
 import com.s3arch.app.ui.components.ThemeChoiceRow
-import com.s3arch.app.ui.components.TrackerChoice
 import com.s3arch.app.ui.components.TrackerKeyEditor
 import com.s3arch.app.ui.components.VpnSettingsContent
 import com.s3arch.app.ui.components.openFreeboxOs
@@ -550,39 +549,66 @@ fun SettingsScreen(
             }
         }
 
-        if (show("trackers trackers cles api logos c411 tr4ker v3x astratorrent ygg zxx club", "general")) {
+        if (show("trackers torznab sources ajouter", "general")) {
         item {
             SectionCard(
                 modifier = Modifier.padding(horizontal = 16.dp),
-                title = "Trackers",
-                subtitle = "Cochez ceux que S3ARCH doit interroger ; leurs clés apparaissent en dessous.",
+                title = "Trackers Torznab",
+                subtitle = "S3ARCH ne fournit aucun tracker : vous ajoutez les vôtres.",
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Tracker.entries.chunked(2).forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            row.forEach { tracker ->
-                                TrackerChoice(
-                                    tracker = tracker,
-                                    selected = tracker.id in state.settings.enabledTrackers,
-                                    onToggle = { vm.toggleEnabledTracker(tracker.id) },
-                                    modifier = Modifier.weight(1f),
+                    Text(
+                        "L'application n'embarque aucun tracker torrent prédéfini. Archive.org reste " +
+                            "disponible sans clé. Pour les autres sources, ajoutez votre propre endpoint " +
+                            "Torznab et sa clé.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val kept = state.settings.configuredTrackers
+                    if (kept.isNotEmpty()) {
+                        Text(
+                            "Trackers déjà configurés sur cet appareil (conservés) :",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        kept.forEach { tracker ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(tracker.label, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Clé enregistrée : le tracker reste utilisable",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = tracker.id in state.settings.enabledTrackers,
+                                    onCheckedChange = { vm.toggleEnabledTracker(tracker.id) },
                                 )
                             }
-                            if (row.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                     Text(
-                        if (state.settings.enabledTrackers.isEmpty()) {
-                            "Aucun tracker actif : la recherche ne renverra aucun résultat."
-                        } else {
-                            "${state.settings.enabledTrackers.size} tracker(s) actif(s) sur ${Tracker.entries.size}."
+                        when {
+                            state.settings.enabledSources().isNotEmpty() ->
+                                "${state.settings.enabledSources().size} tracker(s) actif(s)."
+                            state.settings.archiveEnabled ->
+                                "Aucun tracker actif : seules les archives publiques sont interrogées."
+                            else ->
+                                "Aucun tracker actif : la recherche ne renverra aucun résultat."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Button(
+                        onClick = { showAddTracker = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text("Ajouter mon tracker Torznab")
+                    }
                 }
             }
         }
