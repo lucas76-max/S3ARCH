@@ -242,7 +242,8 @@ class SettingsRepository(private val context: Context) {
             val enabled = config.enabledTrackers.filter { id ->
                 Tracker.fromId(id) != null || config.customTrackers.any { it.id == id }
             }.toSet()
-            prefs[ENABLED] = enabled.ifEmpty { Tracker.entries.map { it.id }.toSet() }
+            // Aucun tracker integre n'est active par defaut : la liste vient du fichier.
+            prefs[ENABLED] = enabled
             prefs[TMDB_KEY] = config.tmdbKey.trim()
             prefs[FILTERS] = SearchFilterCodec.encode(config.filters)
             prefs[SORT_MODE] = SortMode.fromId(config.sortMode).id
@@ -339,7 +340,7 @@ class SettingsRepository(private val context: Context) {
                 key = key.trim(),
             )
             prefs[CUSTOM] = encodeCustom(current + tracker)
-            prefs[ENABLED] = (prefs[ENABLED] ?: Tracker.entries.map { it.id }.toSet()) + tracker.id
+            prefs[ENABLED] = (prefs[ENABLED] ?: emptySet()) + tracker.id
         }
     }
 
