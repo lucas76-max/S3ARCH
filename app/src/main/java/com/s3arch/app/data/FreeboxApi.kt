@@ -504,6 +504,26 @@ class FreeboxApi {
     }
 
     /**
+     * Pairs d'une tache BitTorrent (`GET /downloads/{id}/peers`).
+     *
+     * Endpoint marque « instable » par FreeOS : une box qui ne le publie pas ou une
+     * tache non torrent renvoie simplement une liste vide, sans erreur affichee.
+     * La Freebox fournit elle-meme le code pays de chaque pair (`country_code`).
+     */
+    suspend fun taskPeers(id: String): List<TorrentPeerInfo> = withContext(Dispatchers.IO) {
+        ensureSession()
+        val element = runCatching { authCall("/downloads/$id/peers", "GET", null) }.getOrNull()
+        parseFreeboxPeers(element)
+    }
+
+    /** Trackers d'une tache BitTorrent (`GET /downloads/{id}/trackers`, endpoint instable). */
+    suspend fun taskTrackers(id: String): List<TorrentTrackerInfo> = withContext(Dispatchers.IO) {
+        ensureSession()
+        val element = runCatching { authCall("/downloads/$id/trackers", "GET", null) }.getOrNull()
+        parseFreeboxTrackers(element)
+    }
+
+    /**
      * Contenu d'un dossier du disque de la Freebox (`GET /fs/ls/{chemin base64}`).
      *
      * Lecture seule : sert au parcours facultatif des dossiers. Les chemins renvoyes

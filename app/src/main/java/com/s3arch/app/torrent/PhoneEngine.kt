@@ -22,6 +22,12 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/** Ce que le moteur connait en direct d'un torrent : pairs connectes et trackers. */
+data class TorrentRuntime(
+    val connected: List<PeerAddress> = emptyList(),
+    val trackers: List<String> = emptyList(),
+)
+
 /**
  * Moteur de telechargement **sur le telephone**, independant de la Freebox.
  *
@@ -45,6 +51,10 @@ class PhoneEngine private constructor(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _downloads = MutableStateFlow<List<PhoneDownload>>(emptyList())
     val downloads: StateFlow<List<PhoneDownload>> = _downloads.asStateFlow()
+
+    /** Pairs connectes et trackers de chaque torrent, pour le panneau « Pairs et trackers ». */
+    private val _runtime = MutableStateFlow<Map<String, TorrentRuntime>>(emptyMap())
+    val runtime: StateFlow<Map<String, TorrentRuntime>> = _runtime.asStateFlow()
 
     private val jobs = ConcurrentHashMap<String, Job>()
     /**
@@ -145,6 +155,7 @@ class PhoneEngine private constructor(context: Context) {
             tracker = tracker?.takeIf { it.isNotBlank() } ?: "Téléphone",
         )
         if (source is PhoneSource.TorrentFile) torrentBytes[record.id] = source.bytes
+        if (source is PhoneSource.Magnet) setRuntimeTrackers(record.id, source.link.trackers)
         _downloads.update { listOf(record) + it }
         start(record.id)
         return record
@@ -163,6 +174,7 @@ class PhoneEngine private constructor(context: Context) {
             update(id) {
                 it.copy(state = PhoneDownload.STATE_DONE, rateBps = 0L, peers = 0)
             }
+            clearRuntimePeers(id)
             return
         }
         update(id) {
@@ -172,6 +184,7 @@ class PhoneEngine private constructor(context: Context) {
                 peers = 0,
             )
         }
+        clearRuntimePeers(id)
     }
 
     fun resume(id: String) {
@@ -196,10 +209,37 @@ class PhoneEngine private constructor(context: Context) {
             if (record.savePath.isNotBlank()) storage.delete(record.savePath)
         }
         torrentBytes.remove(id)
+        clearRuntime(id)
         _downloads.update { list -> list.filterNot { it.id == id } }
     }
 
     fun current(id: String): PhoneDownload? = _downloads.value.firstOrNull { it.id == id }
+
+    private fun setRuntimeTrackers(id: String, trackers: List<String>) {
+        if (trackers.isEmpty()) return
+        _runtime.update { map ->
+            val current = map[id] ?: TorrentRuntime()
+            map + (id to current.copy(trackers = trackers.distinct()))
+        }
+    }
+
+    private fun setRuntimePeers(id: String, peers: List<PeerAddress>) {
+        _runtime.update { map ->
+            val current = map[id] ?: TorrentRuntime()
+            if (current.connected == peers) map else map + (id to current.copy(connected = peers))
+        }
+    }
+
+    private fun clearRuntimePeers(id: String) {
+        _runtime.update { map ->
+            val current = map[id] ?: return@update map
+            if (current.connected.isEmpty()) map else map + (id to current.copy(connected = emptyList()))
+        }
+    }
+
+    private fun clearRuntime(id: String) {
+        _runtime.update { it - id }
+    }
 
     /** URI lisible d'un telechargement termine, pour la lecture dans l'application. */
     fun mediaUri(id: String): String? {
@@ -222,6 +262,7 @@ class PhoneEngine private constructor(context: Context) {
 
     private fun fail(id: String, message: String) {
         AppLog.error("Téléphone", message)
+        clearRuntimePeers(id)
         update(id) {
             it.copy(
                 state = if (it.isPaused) it.state else PhoneDownload.STATE_ERROR,
@@ -322,6 +363,7 @@ class PhoneEngine private constructor(context: Context) {
 
         val target = TorrentStorage(storage, meta)
         target.prepare()
+        setRuntimeTrackers(id, meta.trackers)
         update(id) {
             it.copy(
                 name = meta.name,
@@ -406,11 +448,13 @@ class PhoneEngine private constructor(context: Context) {
                     )
                 }
             },
+            onPeers = { peers -> if (isCurrent()) setRuntimePeers(id, peers) },
         )
         try {
             download.run()
         } finally {
             target.close()
+            clearRuntimePeers(id)
         }
 
         val complete = done.all { it }

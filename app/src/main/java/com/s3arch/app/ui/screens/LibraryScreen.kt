@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.StopCircle
@@ -97,6 +98,7 @@ import com.s3arch.app.ui.components.AddSourcesDialog
 import com.s3arch.app.ui.components.EmptyState
 import com.s3arch.app.ui.components.Pill
 import com.s3arch.app.ui.components.ScreenHeader
+import com.s3arch.app.ui.components.TorrentDetailsDialog
 import com.s3arch.app.ui.components.WaveProgress
 import com.s3arch.app.ui.components.scaleOnPress
 import com.s3arch.app.util.formatBytes
@@ -417,6 +419,7 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
             },
             onPause = { vm.pausePhoneDownload(download.id) },
             onResume = { vm.resumePhoneDownload(download.id) },
+            onShowDetails = { vm.openPhoneTorrentDetails(download) },
             onDelete = {
                 phoneDetail = null
                 confirmPhone = download
@@ -449,8 +452,14 @@ fun LibraryScreen(state: UiState, vm: S3archViewModel) {
                 freeboxDetail = null
                 confirmHide = download
             },
+            onShowDetails = { vm.openFreeboxTorrentDetails(download) },
             onDismiss = { freeboxDetail = null },
         )
+    }
+
+    // Panneau « Details » : pairs (IP, pays) et trackers du torrent.
+    state.torrentDetails?.let { details ->
+        TorrentDetailsDialog(details = details, onDismiss = { vm.closeTorrentDetails() })
     }
 
     // ---------------------------------------------------------------- confirmations
@@ -1195,6 +1204,7 @@ private fun PhoneDetailDialog(
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onShowDetails: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1284,6 +1294,21 @@ private fun PhoneDetailDialog(
                     Text("Mettre en pause", style = MaterialTheme.typography.labelLarge)
                 }
             }
+            OutlinedButton(
+                onClick = onShowDetails,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(50),
+            ) {
+                Icon(
+                    Icons.Rounded.Public,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text("Pairs et trackers", style = MaterialTheme.typography.labelLarge)
+            }
             TextButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
                 Icon(
                     Icons.Rounded.DeleteOutline,
@@ -1314,6 +1339,7 @@ private fun FreeboxDetailDialog(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onHide: () -> Unit,
+    onShowDetails: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val done = task?.isDone == true
@@ -1368,6 +1394,15 @@ private fun FreeboxDetailDialog(
                 )
                 Spacer(Modifier.size(8.dp))
                 Text("Lire avec VLC", style = MaterialTheme.typography.labelLarge)
+            }
+            TextButton(onClick = onShowDetails, enabled = !busy) {
+                Icon(
+                    Icons.Rounded.Public,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text("Pairs et trackers", style = MaterialTheme.typography.labelLarge)
             }
             if (!done) {
                 OutlinedButton(

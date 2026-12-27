@@ -22,6 +22,7 @@ import com.s3arch.app.data.PositionStore
 import com.s3arch.app.data.FreeboxApi
 import com.s3arch.app.data.FreeboxEntry
 import com.s3arch.app.data.FreeboxException
+import com.s3arch.app.data.GeoIp
 import com.s3arch.app.data.KeyImport
 import com.s3arch.app.data.LibrarySort
 import com.s3arch.app.data.PlaybackKeepAlive
@@ -38,8 +39,12 @@ import com.s3arch.app.data.ThemeMode
 import com.s3arch.app.data.TmdbClient
 import com.s3arch.app.data.TmdbInfo
 import com.s3arch.app.data.TvmazeClient
+import com.s3arch.app.data.TorrentDetailsState
+import com.s3arch.app.data.TorrentPeerInfo
 import com.s3arch.app.data.TorrentResult
+import com.s3arch.app.data.TorrentTrackerInfo
 import com.s3arch.app.data.TorznabClient
+import com.s3arch.app.data.redactTrackerUrl
 import com.s3arch.app.data.Tracker
 import com.s3arch.app.data.TrackerException
 import com.s3arch.app.data.TrackerSource
@@ -59,6 +64,7 @@ import com.s3arch.app.torrent.PhoneEngine
 import com.s3arch.app.torrent.PhoneSource
 import com.s3arch.app.torrent.PhoneStorageFactory
 import com.s3arch.app.torrent.TorrentMeta
+import com.s3arch.app.torrent.TorrentRuntime
 import com.s3arch.app.torrent.parseSourceLines
 import com.s3arch.app.torrent.phoneSourceOf
 import com.s3arch.app.torrent.requiresSizeConfirmation
@@ -141,6 +147,10 @@ data class UiState(
     val updateProgress: Float = 0f,
     /** Telechargements lances directement sur ce telephone. */
     val phoneDownloads: List<PhoneDownload> = emptyList(),
+    /** Pairs connectes et trackers des torrents du telephone, mis a jour en direct. */
+    val phoneRuntime: Map<String, TorrentRuntime> = emptyMap(),
+    /** Panneau « Pairs et trackers » ouvert, ou null s'il est ferme. */
+    val torrentDetails: TorrentDetailsState? = null,
     val phoneFreeBytes: Long = 0L,
     val phoneStorageLabel: String = "",
     /** Destination a choisir : telephone et Freebox sont tous deux configures. */
@@ -232,11 +242,21 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
             // Une reprise en cours a besoin du service de premier plan, sinon Android
             // gelee le processus des que l'ecran se verrouille.
             if (engine.downloads.value.any { it.isActive }) PhoneDownloadsService.start(app)
-            _state.update { it.copy(phoneDownloads = engine.downloads.value) }
+            _state.update {
+                it.copy(
+                    phoneDownloads = engine.downloads.value,
+                    phoneRuntime = engine.runtime.value,
+                )
+            }
             // Ping des trackers au demarrage : une source muette n'est plus attendue
             // pendant les recherches.
             probeSources(settings.enabledSources(), settings.archiveEnabled)
             watchNetwork()
+        }
+        viewModelScope.launch {
+            engine.runtime.collect { runtime ->
+                _state.update { it.copy(phoneRuntime = runtime) }
+            }
         }
         viewModelScope.launch {
             engine.downloads.collect { items ->
@@ -1717,6 +1737,109 @@ class S3archViewModel(app: Application) : AndroidViewModel(app) {
     /** Position memorisee d'un media, pour la carte de la bibliotheque. */
     fun positionOf(mediaKey: String): PositionStore.Position? =
         runCatching { positions.get(mediaKey) }.getOrNull()
+
+    /** Ouvre le panneau « Pairs et trackers » d'un torrent telecharge sur le telephone. */
+    fun openPhoneTorrentDetails(download: PhoneDownload) {
+        val runtime = engine.runtime.value[download.id] ?: TorrentRuntime()
+        val peers = runtime.connected.map { address ->
+            TorrentPeerInfo(host = address.host, port = address.port, state = "connecté")
+        }
+        val trackers = runtime.trackers.map { url -> TorrentTrackerInfo(announce = redactTrackerUrl(url)) }
+        val title = prettyTitle(download.name)
+        _state.update {
+            it.copy(
+                torrentDetails = TorrentDetailsState(
+                    title = title,
+                    source = "Téléphone",
+                    loading = false,
+                    peers = peers,
+                    trackers = trackers,
+                    note = if (peers.isEmpty()) "Aucun pair connecté pour l'instant." else null,
+                ),
+            )
+        }
+        if (peers.isEmpty()) return
+        // Le protocole BitTorrent ne transmet pas le pays d'un pair : il est demande a
+        // un service de geolocalisation IP, par petits groupes. Un echec laisse
+        // simplement « Pays inconnu ».
+        viewModelScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                peers.chunked(4).flatMap { chunk ->
+                    chunk.map { peer -> async { peer.host to GeoIp.lookup(peer.host) } }.awaitAll()
+                }
+            }.toMap()
+            _state.update { state ->
+                val current = state.torrentDetails
+                if (current == null || current.source != "Téléphone" || current.title != title) state
+                else state.copy(
+                    torrentDetails = current.copy(
+                        peers = current.peers.map { peer ->
+                            if (peer.countryCode == null) peer.copy(countryCode = resolved[peer.host]) else peer
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Ouvre le panneau « Pairs et trackers » d'un torrent telecharge sur la Freebox. */
+    fun openFreeboxTorrentDetails(download: TrackedDownload) {
+        val title = prettyTitle(download.title)
+        val task = _state.value.tasks[download.taskId]
+        if (task != null && task.type.isNotBlank() && task.type != "bt") {
+            _state.update {
+                it.copy(
+                    torrentDetails = TorrentDetailsState(
+                        title = title,
+                        source = "Freebox",
+                        loading = false,
+                        note = "Ce téléchargement n'est pas un torrent : aucun pair ni tracker à afficher.",
+                    ),
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(torrentDetails = TorrentDetailsState(title = title, source = "Freebox", loading = true))
+        }
+        viewModelScope.launch {
+            val detail = runCatching {
+                ensureFreebox()
+                val peers = freebox.taskPeers(download.taskId)
+                val trackers = freebox.taskTrackers(download.taskId)
+                TorrentDetailsState(
+                    title = title,
+                    source = "Freebox",
+                    loading = false,
+                    peers = peers,
+                    trackers = trackers,
+                    note = when {
+                        peers.isEmpty() && trackers.isEmpty() ->
+                            "La Freebox n'a renvoyé ni pair ni tracker (API indisponible sur ce modèle)."
+                        peers.isEmpty() -> "Aucun pair connecté pour l'instant."
+                        else -> null
+                    },
+                )
+            }.getOrElse { error ->
+                TorrentDetailsState(
+                    title = title,
+                    source = "Freebox",
+                    loading = false,
+                    note = "Détails indisponibles : ${error.message ?: "erreur inconnue"}",
+                )
+            }
+            _state.update { state ->
+                val current = state.torrentDetails
+                if (current == null || current.source != "Freebox" || current.title != title) state
+                else state.copy(torrentDetails = detail)
+            }
+        }
+    }
+
+    /** Ferme le panneau « Pairs et trackers ». */
+    fun closeTorrentDetails() {
+        _state.update { it.copy(torrentDetails = null) }
+    }
 
     /** Suppression groupee : Freebox (fichiers effaces) puis telephone. */
     fun deleteSelection(

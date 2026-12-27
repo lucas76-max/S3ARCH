@@ -32,6 +32,8 @@ internal class TorrentDownload(
     private val seeding: Boolean,
     private val onProgress: (doneBytes: Long, rateBps: Long, peers: Int, uploadedBytes: Long) -> Unit,
     private val onComplete: (doneBytes: Long) -> Unit,
+    /** Pairs actuellement connectes, pour la vue « Pairs et trackers ». */
+    private val onPeers: (List<PeerAddress>) -> Unit = {},
 ) {
     private class PieceJob(val index: Int, val size: Int, firstWire: PeerWire) {
         val data = ByteArray(size)
@@ -186,6 +188,10 @@ internal class TorrentDownload(
                     lastTickBytes = done
                     lastTickAt = now
                     onProgress(done, rateBps, synchronized(lock) { wires.size }, uploadedBytes)
+                    val live = synchronized(lock) {
+                        wires.values.filter { !it.isClosed }.map { it.address }
+                    }
+                    onPeers(live)
                 }
                 delay(600)
             }
@@ -198,6 +204,7 @@ internal class TorrentDownload(
                 wires.clear()
                 inFlight.clear()
             }
+            onPeers(emptyList())
         }
     }
 
